@@ -1317,10 +1317,9 @@ function convexHull(points) {
 // สี่เหลี่ยมพื้นที่น้อยสุดที่ครอบจุด (cv2.minAreaRect) → { box: 4 มุม, w, h }
 function minAreaRect(points) {
   const hull = convexHull(points);
-  if (hull.length === 1) {
-    const [x, y] = hull[0];
-    return { box: [[x, y], [x, y], [x, y], [x, y]], w: 0, h: 0 };
-  }
+  const degenerate = ([x, y] = [0, 0]) =>
+    ({ box: [[x, y], [x, y], [x, y], [x, y]], w: 0, h: 0, ux: 1, uy: 0, minU: x, maxU: x, minV: y, maxV: y });
+  if (hull.length <= 1) return degenerate(hull[0]);
   let best = null;
   for (let i = 0; i < hull.length; i++) {
     const p = hull[i], q = hull[(i + 1) % hull.length];
@@ -1336,6 +1335,7 @@ function minAreaRect(points) {
     const area = (maxU - minU) * (maxV - minV);
     if (!best || area < best.area) best = { area, ux, uy, minU, maxU, minV, maxV };
   }
+  if (!best) return degenerate(hull[0]);  // ทุกจุดซ้อนกัน
   const { ux, uy, minU, maxU, minV, maxV } = best;
   const pt = (u, v) => [u * ux - v * uy, u * uy + v * ux];
   return {
