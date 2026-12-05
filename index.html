@@ -1104,7 +1104,8 @@ try {
 
     let sourceHtml = "";
     let currentFileName = "";
-    let lastFile = null;
+    let lastFile = null;   // ไฟล์ของเอกสารที่แสดงอยู่
+    let retryFile = null;  // ไฟล์ที่เปิดไม่สำเร็จล่าสุด (ให้กด «ประมวลผล PDF ใหม่» ได้)
 
     let fontSize = 17;
     let currentPage = 0;
@@ -1124,6 +1125,9 @@ try {
     let currentlySpeakingIndex = -1;
     let pageDelayTimer = 0;
     let delayPending = false;
+    let delayPaused = false;    // ผู้ใช้กดพักระหว่างนับถอยหลังก่อนอ่านหน้าใหม่
+    let delayDeadline = 0;
+    let delayRemaining = 0;
     let speechLoading = false;
     let speechPage = 0;
     let pendingPage = -1;
@@ -1228,6 +1232,24 @@ try {
     function blockToHtml(block) {
       const text = escapeHtml(block.text);
       return block.type === "h" ? `<h2>${text}</h2>` : `<p>${text}</p>`;
+    }
+
+    function isPdfFile(file) {
+      return !!file &&
+        (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf");
+    }
+
+    function isDocxFile(file) {
+      return !!file && file.name.toLowerCase().endsWith(".docx");
+    }
+
+    // ไฟล์ที่ปุ่ม «ประมวลผล PDF ใหม่» จะใช้: ไฟล์ที่เพิ่งล้มเหลว หรือเอกสารที่แสดงอยู่
+    function reprocessTarget() {
+      return isPdfFile(retryFile) ? retryFile : lastFile;
+    }
+
+    function updateReprocessBtn() {
+      $("reprocessBtn").disabled = !isPdfFile(reprocessTarget());
     }
 
     function formatBytes(bytes) {
@@ -1389,12 +1411,43 @@ try {
       return blocks;
     }
 
-    function needsOcr(blocks) {
+    // "ok" = ข้อความใช้ได้, "short" = ข้อความน้อย/ไม่มี, "broken" = ฟอนต์เพี้ยนอ่านไม่ออก
+    function textQuality(blocks) {
       const visible = blocks.map(b => b.text).join("").replace(/\s/g, "");
-      if (visible.length < 25) return true;
+      if (visible.length < 25) return "short";
 
       const broken = (visible.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
-      return broken / visible.length > 0.1;
+      return broken / visible.length > 0.1 ? "broken" : "ok";
+    }
+
+    function needsOcr(blocks) {
+      return textQuality(blocks) !== "ok";
+    }
+
+    // หน้านี้มีภาพวาดลงไปหรือไม่ (ใช้แยก "หน้าสแกน" ออกจาก "หน้าชื่อบท/หน้าว่าง")
+    async function pageHasImage(page) {
+      try {
+        const ops = pdfjsLib.OPS;
+        const imageOps = new Set([
+          ops.paintImageXObject, ops.paintInlineImageXObject,
+          ops.paintImageMaskXObject, ops.paintImageXObjectRepeat,
+          ops.paintInlineImageXObjectGroup, ops.paintImageMaskXObjectGroup,
+          ops.paintImageMaskXObjectRepeat, ops.paintJpegXObject
+        ].filter(op => typeof op === "number"));
+        const list = await page.getOperatorList();
+        return list.fnArray.some(fn => imageOps.has(fn));
+      } catch {
+        return true; // ตรวจไม่ได้: ทำ OCR ไว้ก่อนแบบเดิม
+      }
+    }
+
+    // โหมดอัตโนมัติ: ทำ OCR เมื่อข้อความเพี้ยน หรือข้อความน้อยแต่หน้านั้นมีภาพ
+    // หน้าที่มีข้อความน้อยและไม่มีภาพ (หน้าชื่อบท / หน้าว่าง) ไม่ต้องโหลด OCR
+    async function autoNeedsOcr(page, blocks) {
+      const quality = textQuality(blocks);
+      if (quality === "ok") return false;
+      if (quality === "broken") return true;
+      return pageHasImage(page);
     }
 
     /* ================= PDF: OCR ================= */
@@ -1537,6 +1590,44 @@ try {
       };
     }
 
+    /* ตัดหัว/ท้ายกระดาษจากข้อความ OCR ตาม "ตำแหน่ง"
+       บรรทัดในแถบบนจะอยู่ต้นข้อความ และแถบล่างอยู่ท้ายข้อความ จึงตรวจเฉพาะ
+       N บรรทัดแรก/สุดท้าย (N = จำนวนบรรทัดในแถบนั้น) — บรรทัดเนื้อหากลางหน้า
+       ที่บังเอิญข้อความตรงกันจะไม่ถูกลบ */
+    function stripOcrHeaderFooter(ocr, isHeaderFooter) {
+      const lines = ocr.text.split("\n");
+      const drop = new Set();
+
+      const scan = (band, order) => {
+        const bandItems = ocr.bandLines.filter(item => item.band === band);
+        const targets = bandItems
+          .filter(item => isHeaderFooter(band, item.text))
+          .map(item => item.text);
+        if (!targets.length) return;
+
+        let budget = bandItems.length;
+        for (const index of order) {
+          if (budget <= 0) break;
+          const clean = cleanOcrLine(lines[index]);
+          if (!clean) continue;
+          budget--;
+          const at = targets.indexOf(clean);
+          if (at >= 0) {
+            drop.add(index);
+            targets.splice(at, 1);
+          }
+        }
+      };
+
+      const forward = lines.map((_, i) => i);
+      scan("top", forward);
+      scan("bottom", forward.slice().reverse());
+
+      return drop.size
+        ? lines.filter((_, i) => !drop.has(i)).join("\n")
+        : ocr.text;
+    }
+
     /* ================= ไดอะล็อกรหัสผ่าน PDF ================= */
 
     function askPassword(retry) {
@@ -1548,6 +1639,7 @@ try {
           ? "รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง"
           : "กรุณาใส่รหัสผ่านเพื่อเปิดไฟล์";
         input.value = "";
+        dialog.returnValue = ""; // กดปิดด้วย Esc ต้องไม่ใช้ค่าจากรอบก่อน
 
         dialog.addEventListener("close", () => {
           resolve(dialog.returnValue === "ok" ? input.value : null);
@@ -1817,7 +1909,7 @@ try {
             }
           }
 
-          if (mode === "ocr" || (mode === "auto" && needsOcr(blocks))) {
+          if (mode === "ocr" || (mode === "auto" && await autoNeedsOcr(page, blocks))) {
             if (!worker) worker = await createOcrWorker(request);
             checkCancelled(request);
 
@@ -1871,19 +1963,9 @@ try {
         let blocks;
 
         if (record.ocr) {
-          let text = record.ocr.text;
-          if (isHeaderFooter) {
-            const dropSet = new Set(
-              record.ocr.bandLines
-                .filter(item => isHeaderFooter(item.band, item.text))
-                .map(item => item.text)
-            );
-            if (dropSet.size) {
-              text = text.split("\n")
-                .filter(line => !dropSet.has(cleanOcrLine(line)))
-                .join("\n");
-            }
-          }
+          const text = isHeaderFooter
+            ? stripOcrHeaderFooter(record.ocr, isHeaderFooter)
+            : record.ocr.text;
           blocks = ocrTextToBlocks(text);
         } else {
           let lines = record.lines;
@@ -1996,7 +2078,7 @@ try {
         }
         paginateResume = {
           block,
-          paused: speechSupported && speechSynthesis.paused
+          paused: delayPaused || (speechSupported && speechSynthesis.paused)
         };
         stopReading();
       }
@@ -2212,7 +2294,9 @@ try {
 
         if (paginationDirty || !pageElements.length) {
           const count = await paginate(currentPage);
-          setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}`);
+          if (count) {
+            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+          }
         } else {
           showPage(currentPage, false);
           setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
@@ -2287,6 +2371,7 @@ try {
         setStatus("เปิดเอกสารในมุมมองอ่านต่อเนื่อง · กด F9 เพื่อเปิด Reading mode ของ Edge");
       } else {
         const count = await paginate(0);
+        if (!count) return; // ถูก paginate รอบใหม่แทรก / เอกสารถูกปิดระหว่างรอ
         setStatus(
           `แบ่งเนื้อหาเป็น ${count} หน้า · หน้าละประมาณ ${$("pageLength").value} บรรทัด` +
           (note ? ` · ${note}` : "")
@@ -2317,8 +2402,7 @@ try {
         return;
       }
 
-      lastFile = file;
-      $("reprocessBtn").disabled = !isPdf;
+      // ยังไม่เปลี่ยน lastFile จนกว่าจะเปิดสำเร็จ (ถ้าล้มเหลว เอกสารเดิมยังแสดงอยู่)
       setStatus(`กำลังเปิด ${file.name}…`);
 
       try {
@@ -2327,23 +2411,31 @@ try {
           : await convertDocx(file);
 
         checkCancelled(request);
+        lastFile = file;
+        retryFile = null;
+        updateReprocessBtn();
         await renderDocument(file.name, html, note);
       } catch (error) {
         if (request !== fileRequest ||
             (error && error.name === "AbortError")) return;
 
         console.error(error);
+        if (file !== lastFile) retryFile = file;
+        updateReprocessBtn();
+        const keep = sourceHtml && file !== lastFile
+          ? ` · ยังแสดง «${currentFileName}» อยู่`
+          : "";
 
         if (error && error.message === "LIBRARY_LOAD_FAILED") {
-          setStatus("โหลดไลบรารีไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต", "error");
+          setStatus("โหลดไลบรารีไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต" + keep, "error");
         } else if (error && error.name === "PasswordException") {
-          setStatus("ไม่สามารถเปิด PDF ที่มีรหัสผ่านได้", "error");
+          setStatus("ไม่สามารถเปิด PDF ที่มีรหัสผ่านได้" + keep, "error");
         } else if (error && error.name === "InvalidPDFException") {
-          setStatus("ไฟล์ PDF เสียหายหรือไม่ใช่ PDF ที่ถูกต้อง", "error");
+          setStatus("ไฟล์ PDF เสียหายหรือไม่ใช่ PDF ที่ถูกต้อง" + keep, "error");
         } else if (isPdf) {
-          setStatus("เปิด PDF ไม่สำเร็จ ลองเปลี่ยน «โหมด PDF» แล้วกด «ประมวลผล PDF ใหม่»", "error");
+          setStatus("เปิด PDF ไม่สำเร็จ ลองเปลี่ยน «โหมด PDF» แล้วกด «ประมวลผล PDF ใหม่»" + keep, "error");
         } else {
-          setStatus("เปิดไฟล์ไม่สำเร็จ กรุณาตรวจสอบไฟล์ DOCX", "error");
+          setStatus("เปิดไฟล์ไม่สำเร็จ กรุณาตรวจสอบไฟล์ DOCX" + keep, "error");
         }
       } finally {
         if (request === fileRequest) hideProgress();
@@ -2361,6 +2453,7 @@ try {
       sourceHtml = "";
       currentFileName = "";
       lastFile = null;
+      retryFile = null;
       docBlocks = [];
       docBlocksDirty = true;
       pageFirstBlock = [];
@@ -2382,7 +2475,7 @@ try {
       $("welcome").hidden = false;
       $("fileCard").hidden = true;
       $("audioPanel").hidden = true;
-      $("reprocessBtn").disabled = true;
+      updateReprocessBtn();
 
       $("documentTitle").textContent = "พร้อมสำหรับการอ่าน";
       document.title = "อ่านสบาย — DOCX & PDF Reader";
@@ -2670,6 +2763,7 @@ try {
       currentUtterance = null;
       clearTimeout(pageDelayTimer);
       delayPending = false;
+      delayPaused = false;
       speechLoading = false;
       pendingPage = -1;
       speechItems = [];
@@ -2780,11 +2874,24 @@ try {
       );
 
       delayPending = true;
+      delayPaused = false;
+      scheduleDelay(session, next, delay);
+    }
+
+    function scheduleDelay(session, next, delay) {
       clearTimeout(pageDelayTimer);
+      delayDeadline = Date.now() + delay;
       pageDelayTimer = setTimeout(() => {
         delayPending = false;
         startPage(session, next);
       }, delay);
+    }
+
+    // ออกจากสถานะ "พักระหว่างรอหน้าใหม่" (ใช้ตอนกดข้าม/ย้อน)
+    function clearDelayPause() {
+      if (!delayPaused) return;
+      delayPaused = false;
+      $("pauseBtn").textContent = "⏸ พัก";
     }
 
     function speakNext(session) {
@@ -2820,11 +2927,32 @@ try {
         if (session !== speechSession || id !== utteranceId) return;
         if (["canceled", "interrupted"].includes(event.error)) return;
         stopReading();
-        setStatus("อ่านออกเสียงไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต หรือลองเลือกเสียงอื่น", "error");
+        setStatus(speechErrorMessage(event.error), "error");
       };
 
       currentUtterance = utterance; // กัน utterance โดน GC ก่อน onend (บั๊ก Chrome)
       speechSynthesis.speak(utterance);
+    }
+
+    function speechErrorMessage(code) {
+      switch (code) {
+        case "not-allowed":
+          return "เบราว์เซอร์ไม่อนุญาตให้เล่นเสียง กรุณากด «▶ อ่านจากหน้านี้» อีกครั้ง";
+        case "network":
+        case "synthesis-unavailable":
+          return "เสียงออนไลน์ใช้งานไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต หรือลองเลือกเสียงอื่น";
+        case "voice-unavailable":
+        case "language-unavailable":
+          return "เสียงที่เลือกใช้ไม่ได้ กรุณาเลือกเสียงอื่น";
+        case "audio-busy":
+        case "audio-hardware":
+          return "อุปกรณ์เสียงไม่ว่างหรือใช้งานไม่ได้ ลองใหม่อีกครั้ง";
+        case "text-too-long":
+          return "ข้อความยาวเกินไปสำหรับเสียงนี้ ลองเลือกเสียงอื่น";
+        default:
+          return "อ่านออกเสียงไม่สำเร็จ" + (code ? ` (${code})` : "") +
+            " ลองกดอ่านใหม่ หรือเลือกเสียงอื่น";
+      }
     }
 
     function skipNext() {
@@ -2834,6 +2962,7 @@ try {
       if (delayPending) {
         clearTimeout(pageDelayTimer);
         delayPending = false;
+        clearDelayPause();
         const next = pendingPage;
         pendingPage = -1;
         startPage(speechSession, next);
@@ -2880,6 +3009,7 @@ try {
       if (delayPending) {
         clearTimeout(pageDelayTimer);
         delayPending = false;
+        clearDelayPause();
         pendingPage = -1;
         speechLoading = false;
         showPage(speechPage, false);
@@ -2944,6 +3074,24 @@ try {
     function togglePause() {
       if (!speechSupported) return;
 
+      // กำลังนับถอยหลังก่อนอ่านหน้าใหม่: พัก/เล่นต่อที่ตัวนับเวลา
+      if (delayPending) {
+        if (delayPaused) {
+          delayPaused = false;
+          scheduleDelay(speechSession, pendingPage, delayRemaining);
+          $("pauseBtn").textContent = "⏸ พัก";
+          setStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
+            `${Math.ceil(delayRemaining / 1000)} วินาที`);
+        } else {
+          clearTimeout(pageDelayTimer);
+          delayRemaining = Math.max(0, delayDeadline - Date.now());
+          delayPaused = true;
+          $("pauseBtn").textContent = "▶ เล่นต่อ";
+          setStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
+        }
+        return;
+      }
+
       if (speechSynthesis.paused) {
         speechSynthesis.resume();
         $("pauseBtn").textContent = "⏸ พัก";
@@ -3002,7 +3150,7 @@ try {
       }
 
       if (event.key === " " && speechSupported &&
-          (speechSynthesis.speaking || speechSynthesis.paused)) {
+          (speechSynthesis.speaking || speechSynthesis.paused || delayPending)) {
         event.preventDefault();
         togglePause();
       }
@@ -3144,7 +3292,7 @@ try {
 
       $("pdfMode").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".pdf")) {
+        if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกโหมด PDF แล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3155,10 +3303,9 @@ try {
 
       $("skipFrontMatter").addEventListener("change", () => {
         saveSettings();
-        if (!lastFile) return;
-        if (lastFile.name.toLowerCase().endsWith(".docx")) {
+        if (isDocxFile(lastFile)) {
           openFile(lastFile);
-        } else {
+        } else if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกการตั้งค่าแล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3167,7 +3314,7 @@ try {
 
       $("pdfStripHeaderFooter").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".pdf")) {
+        if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกการตั้งค่าแล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3176,7 +3323,7 @@ try {
 
       $("docxStripImages").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".docx")) {
+        if (isDocxFile(lastFile)) {
           openFile(lastFile); // ประมวลผล DOCX ใหม่ตามตัวเลือก
         }
       });
@@ -3199,7 +3346,8 @@ try {
       });
 
       $("reprocessBtn").addEventListener("click", () => {
-        if (lastFile) openFile(lastFile);
+        const file = reprocessTarget();
+        if (file) openFile(file);
       });
 
       $("cancelBtn").addEventListener("click", () => {
@@ -3250,8 +3398,12 @@ try {
 
         const input = nav.querySelector("[data-page-input]");
         input.addEventListener("change", () => {
-          const value = Number(input.value);
-          if (Number.isFinite(value) && value >= 1) showPage(value - 1);
+          const value = Math.floor(Number(input.value));
+          if (input.value !== "" && Number.isFinite(value) && value >= 1) {
+            showPage(value - 1);
+          } else {
+            updateNav(); // ค่าไม่ถูกต้อง: คืนเป็นเลขหน้าปัจจุบัน
+          }
         });
         input.addEventListener("keydown", event => {
           if (event.key === "Enter") input.blur();
