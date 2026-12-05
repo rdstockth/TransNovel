@@ -1019,7 +1019,7 @@ try {
     </ol>
     <p>
       เว็บไซต์ไม่สามารถสั่งเปิด Reading mode ให้อัตโนมัติได้ เมื่อกด F9 แอปจะพยายามสลับเป็น
-      มุมมองต่อเนื่องให้เอง ถ้ายังไม่เปิด ให้กดปุ่มสลับก่อนแล้วกด F9 อีกครั้ง
+      มุมมองต่อเนื่องให้เอง จากนั้นกด F9 อีกครั้งเพื่อเปิด Reading mode ของ Edge
       เอกสารที่สั้นมากหรือหน้าที่เปิดผ่าน file:// อาจไม่แสดงไอคอน Reading mode
     </p>
     <menu><button class="secondary" type="button" data-close>เข้าใจแล้ว</button></menu>
@@ -1046,7 +1046,7 @@ try {
       <div><dt>← / →</dt><dd>เปลี่ยนหน้า</dd></div>
       <div><dt>Alt + ← / →</dt><dd>ย้อน / ข้ามบรรทัดที่กำลังอ่าน</dd></div>
       <div><dt>Space</dt><dd>พัก / เล่นเสียงต่อ (ขณะอ่านออกเสียง)</dd></div>
-      <div><dt>F9</dt><dd>สลับมุมมองอ่านต่อเนื่อง / Reading mode ของ Edge</dd></div>
+      <div><dt>F9</dt><dd>สลับเป็นมุมมองอ่านต่อเนื่อง · กดอีกครั้งเพื่อเปิด Reading mode ของ Edge</dd></div>
       <div><dt>?</dt><dd>แสดงหน้าต่างนี้</dd></div>
     </dl>
     <menu><button class="secondary" type="button" data-close>ปิด</button></menu>
@@ -1133,6 +1133,9 @@ try {
     let fileRequest = 0;
     let renderTimer = 0;
     let paginateToken = 0;
+    let docBlocksToken = 0;
+    let paginateResume = null;  // { block, paused } อ่านต่อหลังแบ่งหน้าใหม่
+    let paginateNote = "";      // ข้อความเสริมจาก paginate() ล่าสุด
     let lastLayoutWidth = 0;
     let highlighted = null;
     let translationWatchActive = true;
@@ -1301,7 +1304,9 @@ try {
       renderTimer = setTimeout(async () => {
         if (!sourceHtml || readingView) return;
         const count = await paginate(currentPage);
-        setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}`);
+        if (count) {
+          setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+        }
       }, immediate ? 0 : 350);
     }
 
@@ -1660,10 +1665,16 @@ try {
       }
       if (run.length >= 5) run.forEach(x => remove.add(x));
 
-      // 3) บล็อกที่มีแต่รูป (หน้าปก/ภาพประกอบช่วงต้น)
+      // 3) บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
+      //    หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
+      //    เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
       for (let k = 0; k < limit; k++) {
-        if (blocks[k].querySelector("img") && !textOf(blocks[k])) {
-          remove.add(blocks[k]);
+        const el = blocks[k];
+        if (remove.has(el)) continue;
+        if (el.querySelector("img") && !textOf(el)) {
+          remove.add(el);
+        } else if (textOf(el)) {
+          break;
         }
       }
 
@@ -1931,8 +1942,13 @@ try {
     async function ensureDocBlocks() {
       if (docBlocks.length && !docBlocksDirty) return;
 
+      // กันการแข่งกัน: ถ้ามีการเรียกใหม่ (หรือเปลี่ยน/ปิดเอกสาร) ระหว่างรอ
+      // ผลของรอบเก่าต้องไม่ไปทับ docBlocks
+      const token = ++docBlocksToken;
+      const source = sourceHtml;
+
       const template = document.createElement("template");
-      template.innerHTML = sourceHtml;
+      template.innerHTML = source;
       const blocks = [...template.content.children];
 
       const loader = document.createElement("div");
@@ -1947,6 +1963,7 @@ try {
         loader.remove();
       }
 
+      if (token !== docBlocksToken || source !== sourceHtml) return;
       docBlocks = blocks;
       docBlocksDirty = false;
     }
@@ -1965,13 +1982,32 @@ try {
       const token = ++paginateToken;
       docBlocksDirty = true;
 
+      // กำลังอ่านออกเสียงอยู่: element เดิมจะถูกแทนที่ทั้งหมด
+      // จึงจำบล็อกที่กำลังอ่าน แล้วหยุดไว้ก่อน เพื่ออ่านต่อจากจุดเดิมหลังแบ่งหน้าใหม่
+      // (เก็บไว้ในตัวแปรระดับโมดูล เผื่อ paginate รอบนี้ถูกรอบใหม่แทรก)
+      paginateNote = "";
+      if (!$("stopBtn").disabled) {
+        let block;
+        if (highlighted && typeof highlighted._i === "number") {
+          block = highlighted._i;
+        } else {
+          const page = pendingPage >= 0 ? pendingPage : speechPage;
+          block = pageFirstBlock[page] ?? 0;
+        }
+        paginateResume = {
+          block,
+          paused: speechSupported && speechSynthesis.paused
+        };
+        stopReading();
+      }
+
       pagesHost.replaceChildren();
       pageElements = [];
       pageFirstBlock = [];
       updateNav();
 
       await ensureDocBlocks();
-      if (token !== paginateToken) return 0;
+      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
 
       // คอนเทนเนอร์วัดขนาด (ซ่อนนอกจอ กว้างเท่าหน้าจริง)
       const measure = document.createElement("div");
@@ -2056,7 +2092,31 @@ try {
       lastLayoutWidth = pagesHost.clientWidth;
       updateNav();
       updateLanguage();
+
+      const resume = paginateResume;
+      paginateResume = null;
+      let resumePage = -1;
+      if (resume) {
+        // หน้าสุดท้ายที่บล็อกแรกไม่เกินบล็อกที่กำลังอ่าน = หน้าที่มีบล็อกนั้น
+        resumePage = 0;
+        for (let p = 0; p < pageFirstBlock.length; p++) {
+          if (pageFirstBlock[p] <= resume.block) resumePage = p;
+          else break;
+        }
+        fromPage = resumePage;
+      }
+
       showPage(Math.max(0, Math.min(fromPage, total - 1)), false);
+
+      if (resume) {
+        if (resume.paused) {
+          // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
+          paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
+        } else {
+          paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
+          playFrom(resumePage, resume.block);
+        }
+      }
 
       return total;
     }
@@ -2107,7 +2167,9 @@ try {
     /* ================= มุมมองอ่านต่อเนื่อง ================= */
 
     async function buildReadingArticle() {
+      const source = sourceHtml;
       await ensureDocBlocks();
+      if (!sourceHtml || source !== sourceHtml || docBlocksDirty) return;
 
       const startFromCurrent =
         $("readFromPage").checked && pageFirstBlock.length > 0;
@@ -2138,6 +2200,7 @@ try {
         ? "↩ กลับมุมมองแบ่งหน้า"
         : "📖 Reading mode (Edge)";
       stopReading();
+      paginateResume = null;
 
       if (readingView) {
         await buildReadingArticle();
@@ -2182,6 +2245,7 @@ try {
 
       sourceHtml = clean;
       currentFileName = name;
+      paginateResume = null;
       docBlocksDirty = true;
       pageFirstBlock = [];
       currentPage = 0;
@@ -2199,6 +2263,7 @@ try {
         languageSelect.value = "en";
       }
       saveSettings();
+      refreshAutoVoiceLabel();
 
       $("welcome").hidden = true;
       $("documentTitle").textContent = name;
@@ -2288,6 +2353,10 @@ try {
     function clearDocument() {
       cancelProcessing();
       stopReading();
+      clearTimeout(renderTimer);
+      paginateToken++;   // ยกเลิก paginate() ที่ค้างอยู่ ไม่ให้วาดเอกสารเก่ากลับมา
+      paginateResume = null;
+      docBlocksToken++;
 
       sourceHtml = "";
       currentFileName = "";
@@ -2307,6 +2376,8 @@ try {
       }
 
       pagesHost.replaceChildren();
+      $("readerBody").replaceChildren();
+      $("readerTitle").textContent = "";
       $("readerArticle").hidden = true;
       $("welcome").hidden = false;
       $("fileCard").hidden = true;
@@ -2380,10 +2451,19 @@ try {
     }
 
     // ป้ายของตัวเลือก "อัตโนมัติ" ในช่องเสียง (บอกโหมดที่ตั้งไว้)
+    // พร้อมชื่อเสียงที่จะถูกใช้จริงตอนนี้ (คำนวณใหม่ตามภาษา/การแปล)
     function autoVoiceLabel() {
-      return ($("voiceMode").value || "thai") === "auto"
+      const base = ($("voiceMode").value || "thai") === "auto"
         ? "อัตโนมัติ (ตามภาษาเอกสาร)"
         : "อัตโนมัติ (Premwadee — ไทยธรรมชาติ)";
+      const index = defaultVoiceIndex();
+      return index >= 0 ? `${base} · ${voices[index].name}` : base;
+    }
+
+    function refreshAutoVoiceLabel() {
+      if (voiceSelect.options.length && voiceSelect.options[0].value === "") {
+        voiceSelect.options[0].textContent = autoVoiceLabel();
+      }
     }
 
     function updateVoiceHint() {
@@ -2460,11 +2540,11 @@ try {
       if (thaiGroup.children.length) voiceSelect.append(thaiGroup);
       if (otherGroup.children.length) voiceSelect.append(otherGroup);
 
+      // ไม่ได้เลือกเสียงเอง: คงไว้ที่ "อัตโนมัติ" ("") เพื่อให้ resolveVoice()
+      // เลือกเสียงใหม่ทุกครั้งตามภาษาเอกสาร/การแปลในขณะนั้น
       let index = -1;
       if (userPickedVoice && pickedVoiceKey) {
         index = voices.findIndex(v => `${v.name}|${v.lang}` === pickedVoiceKey);
-      } else if (!userPickedVoice) {
-        index = defaultVoiceIndex();
       }
 
       voiceSelect.value = index >= 0 ? String(index) : "";
@@ -2643,12 +2723,19 @@ try {
       await waitForTranslation(pageIndex, session);
       if (session !== speechSession) return;
 
+      refreshAutoVoiceLabel(); // การแปลของ Edge อาจเปลี่ยนเสียงอัตโนมัติ
       const voice = resolveVoice();
       const lang = (voice && voice.lang) || "th-TH";
       speechItems = collectPageItems(pageIndex, lang);
-      speechIndex = from === "last"
-        ? Math.max(0, speechItems.length - 1)
-        : 0;
+      if (typeof from === "number") {
+        // เริ่มจากบล็อกที่ระบุ (ใช้ตอนอ่านต่อหลังแบ่งหน้าใหม่)
+        const at = speechItems.findIndex(item => item.element._i >= from);
+        speechIndex = at >= 0 ? at : 0;
+      } else {
+        speechIndex = from === "last"
+          ? Math.max(0, speechItems.length - 1)
+          : 0;
+      }
       currentlySpeakingIndex = -1;
       speechLoading = false;
 
@@ -2840,7 +2927,7 @@ try {
       setTimeout(() => speakNext(session), 30);
     }
 
-    function playFrom(pageIndex) {
+    function playFrom(pageIndex, fromBlock) {
       if (!speechSupported || readingView || !pageElements.length) return;
 
       stopReading();
@@ -2850,7 +2937,8 @@ try {
         $(id).disabled = false;
       });
 
-      startPage(session, pageIndex);
+      startPage(session, pageIndex,
+        typeof fromBlock === "number" ? fromBlock : "first");
     }
 
     function togglePause() {
@@ -2877,7 +2965,9 @@ try {
       if (document.querySelector("dialog[open]")) return;
 
       if (event.key === "F9") {
-        if (sourceHtml) {
+        // อยู่ในมุมมองอ่านต่อเนื่องแล้ว: ปล่อย F9 ให้ Edge เปิด Reading mode
+        // (ไม่ดักและไม่สลับกลับ) ใช้ปุ่ม «↩ กลับมุมมองแบ่งหน้า» เพื่อกลับ
+        if (sourceHtml && !readingView) {
           event.preventDefault();
           toggleReadingView();
         }
@@ -2933,7 +3023,9 @@ try {
         if (width && Math.abs(width - lastLayoutWidth) < 32) return;
 
         const count = await paginate(currentPage);
-        setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}`);
+        if (count) {
+          setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+        }
       }, 350);
     }
 
@@ -3092,6 +3184,7 @@ try {
       $("sourceLanguage").addEventListener("change", () => {
         updateLanguage();
         saveSettings();
+        refreshAutoVoiceLabel();
       });
 
       $("readFromPage").addEventListener("change", () => {
@@ -3107,6 +3200,13 @@ try {
 
       $("reprocessBtn").addEventListener("click", () => {
         if (lastFile) openFile(lastFile);
+      });
+
+      $("cancelBtn").addEventListener("click", () => {
+        cancelProcessing();
+        setStatus(sourceHtml
+          ? "ยกเลิกการประมวลผลแล้ว · ยังแสดงเอกสารเดิมอยู่"
+          : "ยกเลิกการประมวลผลแล้ว");
       });
 
       // ไดอะล็อกช่วยเหลือ
@@ -3164,16 +3264,9 @@ try {
 
         if (!speechSupported || !voices.length) return;
 
-        // อัปเดตป้ายตัวเลือก "อัตโนมัติ" และเสียงที่เลือกไว้
-        // (แก้บั๊ก SyntaxError: ห้ามใช้ ?. ทางซ้ายของเครื่องหมาย =)
-        if (voiceSelect.options.length) {
-          voiceSelect.options[0].textContent = autoVoiceLabel();
-        }
-
-        if (!userPickedVoice) {
-          const index = defaultVoiceIndex();
-          voiceSelect.value = index >= 0 ? String(index) : "";
-        }
+        // อัปเดตป้ายตัวเลือก "อัตโนมัติ" (เสียงจริงคำนวณตอนอ่าน)
+        if (!userPickedVoice) voiceSelect.value = "";
+        refreshAutoVoiceLabel();
         updateVoiceHint();
       });
 
