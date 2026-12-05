@@ -24,8 +24,14 @@ try {
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700;800&family=Noto+Serif+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
 
-<script src="https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+<!-- integrity (SRI): เบราว์เซอร์จะไม่รันสคริปต์ถ้าไฟล์บน CDN ถูกแก้ไข
+     ถ้าเปลี่ยนเวอร์ชันต้องคำนวณใหม่: openssl dgst -sha384 -binary FILE | base64 -->
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js"
+  integrity="sha384-F9c4WGfCRfzaY1ngABA8Z7qHFDuWabKbcwCb2Tk3Qf4njoUVhOChtw0UrXJmSp1y"
+  crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"
+  integrity="sha384-JEyTNhjM6R1ElGoJns4U2Ln4ofPcqzSsynQkmEc/KGy6336qAZl70tDLufbkla+3"
+  crossorigin="anonymous"></script>
 <!-- pdf.js และ Tesseract.js จะโหลดเมื่อเปิด PDF เท่านั้น -->
 
 <style>
@@ -763,6 +769,11 @@ try {
           </div>
 
           <div class="setting">
+            <label for="rememberPos">จำหน้าที่อ่านค้าง</label>
+            <input id="rememberPos" type="checkbox" checked>
+          </div>
+
+          <div class="setting">
             <label for="themeSelect">ธีมสี</label>
             <select id="themeSelect">
               <option value="auto" selected>ตามระบบ</option>
@@ -818,6 +829,16 @@ try {
           </div>
 
           <p class="section-label">เสียงอ่าน</p>
+
+          <div class="setting">
+            <label for="pageDelay">พักก่อนอ่านหน้าใหม่</label>
+            <select id="pageDelay">
+              <option value="0">ไม่พัก</option>
+              <option value="1">1 วินาที</option>
+              <option value="3">3 วินาที</option>
+              <option value="5" selected>5 วินาที</option>
+            </select>
+          </div>
 
           <div class="setting">
             <label for="voiceMode">เสียงเริ่มต้น</label>
@@ -1019,7 +1040,7 @@ try {
     </ol>
     <p>
       เว็บไซต์ไม่สามารถสั่งเปิด Reading mode ให้อัตโนมัติได้ เมื่อกด F9 แอปจะพยายามสลับเป็น
-      มุมมองต่อเนื่องให้เอง ถ้ายังไม่เปิด ให้กดปุ่มสลับก่อนแล้วกด F9 อีกครั้ง
+      มุมมองต่อเนื่องให้เอง จากนั้นกด F9 อีกครั้งเพื่อเปิด Reading mode ของ Edge
       เอกสารที่สั้นมากหรือหน้าที่เปิดผ่าน file:// อาจไม่แสดงไอคอน Reading mode
     </p>
     <menu><button class="secondary" type="button" data-close>เข้าใจแล้ว</button></menu>
@@ -1043,10 +1064,11 @@ try {
   <dialog id="shortcutsDialog" lang="th">
     <h2>คีย์ลัด</h2>
     <dl class="shortcut-list">
-      <div><dt>← / →</dt><dd>เปลี่ยนหน้า</dd></div>
+      <div><dt>← / →</dt><dd>เปลี่ยนหน้า (ถ้ากำลังอ่านออกเสียง จะย้ายไปอ่านหน้าใหม่)</dd></div>
+      <div><dt>Home / End</dt><dd>ไปหน้าแรก / หน้าสุดท้าย</dd></div>
       <div><dt>Alt + ← / →</dt><dd>ย้อน / ข้ามบรรทัดที่กำลังอ่าน</dd></div>
       <div><dt>Space</dt><dd>พัก / เล่นเสียงต่อ (ขณะอ่านออกเสียง)</dd></div>
-      <div><dt>F9</dt><dd>สลับมุมมองอ่านต่อเนื่อง / Reading mode ของ Edge</dd></div>
+      <div><dt>F9</dt><dd>สลับเป็นมุมมองอ่านต่อเนื่อง · กดอีกครั้งเพื่อเปิด Reading mode ของ Edge</dd></div>
       <div><dt>?</dt><dd>แสดงหน้าต่างนี้</dd></div>
     </dl>
     <menu><button class="secondary" type="button" data-close>ปิด</button></menu>
@@ -1067,9 +1089,14 @@ try {
     const TESSERACT_URL =
       "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 
+    // SRI ของสคริปต์ที่โหลดภายหลัง (worker/ข้อมูลภาษาที่ไลบรารีโหลดเองไม่ครอบคลุม)
+    const SCRIPT_INTEGRITY = {
+      [PDFJS_URL]: "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e",
+      [TESSERACT_URL]: "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
+    };
+
     const OCR_SCALE = 2.5;
     const OCR_MAX_SIDE = 3500;
-    const PAGE_DELAY_MS = 5000;       // พักระหว่างหน้าก่อนอ่านหน้าถัดไป
     const TRANSLATE_WAIT_MS = 8000;   // รอ Edge แปลหน้าใหม่ก่อนเริ่มอ่าน
     const STORAGE_KEY = "aun-sabai-v1";
 
@@ -1088,6 +1115,10 @@ try {
       if (!scriptCache[src]) {
         scriptCache[src] = new Promise((resolve, reject) => {
           const script = document.createElement("script");
+          if (SCRIPT_INTEGRITY[src]) {
+            script.integrity = SCRIPT_INTEGRITY[src];
+            script.crossOrigin = "anonymous";
+          }
           script.src = src;
           script.onload = resolve;
           script.onerror = () => {
@@ -1104,7 +1135,8 @@ try {
 
     let sourceHtml = "";
     let currentFileName = "";
-    let lastFile = null;
+    let lastFile = null;   // ไฟล์ของเอกสารที่แสดงอยู่
+    let retryFile = null;  // ไฟล์ที่เปิดไม่สำเร็จล่าสุด (ให้กด «ประมวลผล PDF ใหม่» ได้)
 
     let fontSize = 17;
     let currentPage = 0;
@@ -1124,6 +1156,10 @@ try {
     let currentlySpeakingIndex = -1;
     let pageDelayTimer = 0;
     let delayPending = false;
+    let navReadTimer = 0;       // อ่านต่อหลังผู้ใช้เปลี่ยนหน้า (หน่วงไว้)
+    let delayPaused = false;    // ผู้ใช้กดพักระหว่างนับถอยหลังก่อนอ่านหน้าใหม่
+    let delayDeadline = 0;
+    let delayRemaining = 0;
     let speechLoading = false;
     let speechPage = 0;
     let pendingPage = -1;
@@ -1133,6 +1169,12 @@ try {
     let fileRequest = 0;
     let renderTimer = 0;
     let paginateToken = 0;
+    let docBlocksToken = 0;
+    let paginateResume = null;  // { block, paused } อ่านต่อหลังแบ่งหน้าใหม่
+    let paginateNote = "";      // ข้อความเสริมจาก paginate() ล่าสุด
+    let docSnippets = [];       // ข้อความต้นฉบับย่อของแต่ละบล็อก (ใช้หาตำแหน่งเดิม)
+    let pendingRestore = null;  // ตำแหน่งที่จะกลับไปเมื่อแบ่งหน้าครั้งแรก (เปิดในมุมมองต่อเนื่อง)
+    let savePosTimer = 0;
     let lastLayoutWidth = 0;
     let highlighted = null;
     let translationWatchActive = true;
@@ -1203,7 +1245,14 @@ try {
     const THAI = /[\u0E00-\u0E7F]/;
 
     function joinLines(previous, next) {
-      if (/[A-Za-z]-$/.test(previous)) return previous.slice(0, -1) + next;
+      // ขีดท้ายบรรทัด: ถ้าบรรทัดถัดไปขึ้นต้นด้วยตัวพิมพ์เล็ก ถือเป็นการตัดคำ
+      // ("exam-" + "ple" → "example") นอกนั้นเก็บขีดไว้ ("COVID-" + "19" → "COVID-19")
+      // ข้อจำกัด: คำที่มีขีดอยู่แล้วแต่ตกขอบบรรทัดพอดี เช่น "well-" + "known" จะถูกรวม
+      if (/[A-Za-z]-$/.test(previous)) {
+        return /^[a-z]/.test(next)
+          ? previous.slice(0, -1) + next
+          : previous + next;
+      }
       if (THAI.test(previous.slice(-1)) && THAI.test(next[0])) {
         return previous + next;
       }
@@ -1225,6 +1274,24 @@ try {
     function blockToHtml(block) {
       const text = escapeHtml(block.text);
       return block.type === "h" ? `<h2>${text}</h2>` : `<p>${text}</p>`;
+    }
+
+    function isPdfFile(file) {
+      return !!file &&
+        (file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf");
+    }
+
+    function isDocxFile(file) {
+      return !!file && file.name.toLowerCase().endsWith(".docx");
+    }
+
+    // ไฟล์ที่ปุ่ม «ประมวลผล PDF ใหม่» จะใช้: ไฟล์ที่เพิ่งล้มเหลว หรือเอกสารที่แสดงอยู่
+    function reprocessTarget() {
+      return isPdfFile(retryFile) ? retryFile : lastFile;
+    }
+
+    function updateReprocessBtn() {
+      $("reprocessBtn").disabled = !isPdfFile(reprocessTarget());
     }
 
     function formatBytes(bytes) {
@@ -1268,6 +1335,8 @@ try {
           sourceLanguage: $("sourceLanguage").value,
           voiceMode: $("voiceMode").value,
           readFromPage: $("readFromPage").checked,
+          rememberPos: $("rememberPos").checked,
+          pageDelay: $("pageDelay").value,
           rate: $("rateInput").value
         }));
       } catch { /* localStorage อาจถูกปิดใช้งาน */ }
@@ -1300,8 +1369,10 @@ try {
       clearTimeout(renderTimer);
       renderTimer = setTimeout(async () => {
         if (!sourceHtml || readingView) return;
-        const count = await paginate(currentPage);
-        setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}`);
+        const count = await paginate(currentPage, currentAnchor());
+        if (count) {
+          setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+        }
       }, immediate ? 0 : 350);
     }
 
@@ -1384,12 +1455,43 @@ try {
       return blocks;
     }
 
-    function needsOcr(blocks) {
+    // "ok" = ข้อความใช้ได้, "short" = ข้อความน้อย/ไม่มี, "broken" = ฟอนต์เพี้ยนอ่านไม่ออก
+    function textQuality(blocks) {
       const visible = blocks.map(b => b.text).join("").replace(/\s/g, "");
-      if (visible.length < 25) return true;
+      if (visible.length < 25) return "short";
 
       const broken = (visible.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
-      return broken / visible.length > 0.1;
+      return broken / visible.length > 0.1 ? "broken" : "ok";
+    }
+
+    function needsOcr(blocks) {
+      return textQuality(blocks) !== "ok";
+    }
+
+    // หน้านี้มีภาพวาดลงไปหรือไม่ (ใช้แยก "หน้าสแกน" ออกจาก "หน้าชื่อบท/หน้าว่าง")
+    async function pageHasImage(page) {
+      try {
+        const ops = pdfjsLib.OPS;
+        const imageOps = new Set([
+          ops.paintImageXObject, ops.paintInlineImageXObject,
+          ops.paintImageMaskXObject, ops.paintImageXObjectRepeat,
+          ops.paintInlineImageXObjectGroup, ops.paintImageMaskXObjectGroup,
+          ops.paintImageMaskXObjectRepeat, ops.paintJpegXObject
+        ].filter(op => typeof op === "number"));
+        const list = await page.getOperatorList();
+        return list.fnArray.some(fn => imageOps.has(fn));
+      } catch {
+        return true; // ตรวจไม่ได้: ทำ OCR ไว้ก่อนแบบเดิม
+      }
+    }
+
+    // โหมดอัตโนมัติ: ทำ OCR เมื่อข้อความเพี้ยน หรือข้อความน้อยแต่หน้านั้นมีภาพ
+    // หน้าที่มีข้อความน้อยและไม่มีภาพ (หน้าชื่อบท / หน้าว่าง) ไม่ต้องโหลด OCR
+    async function autoNeedsOcr(page, blocks) {
+      const quality = textQuality(blocks);
+      if (quality === "ok") return false;
+      if (quality === "broken") return true;
+      return pageHasImage(page);
     }
 
     /* ================= PDF: OCR ================= */
@@ -1532,6 +1634,44 @@ try {
       };
     }
 
+    /* ตัดหัว/ท้ายกระดาษจากข้อความ OCR ตาม "ตำแหน่ง"
+       บรรทัดในแถบบนจะอยู่ต้นข้อความ และแถบล่างอยู่ท้ายข้อความ จึงตรวจเฉพาะ
+       N บรรทัดแรก/สุดท้าย (N = จำนวนบรรทัดในแถบนั้น) — บรรทัดเนื้อหากลางหน้า
+       ที่บังเอิญข้อความตรงกันจะไม่ถูกลบ */
+    function stripOcrHeaderFooter(ocr, isHeaderFooter) {
+      const lines = ocr.text.split("\n");
+      const drop = new Set();
+
+      const scan = (band, order) => {
+        const bandItems = ocr.bandLines.filter(item => item.band === band);
+        const targets = bandItems
+          .filter(item => isHeaderFooter(band, item.text))
+          .map(item => item.text);
+        if (!targets.length) return;
+
+        let budget = bandItems.length;
+        for (const index of order) {
+          if (budget <= 0) break;
+          const clean = cleanOcrLine(lines[index]);
+          if (!clean) continue;
+          budget--;
+          const at = targets.indexOf(clean);
+          if (at >= 0) {
+            drop.add(index);
+            targets.splice(at, 1);
+          }
+        }
+      };
+
+      const forward = lines.map((_, i) => i);
+      scan("top", forward);
+      scan("bottom", forward.slice().reverse());
+
+      return drop.size
+        ? lines.filter((_, i) => !drop.has(i)).join("\n")
+        : ocr.text;
+    }
+
     /* ================= ไดอะล็อกรหัสผ่าน PDF ================= */
 
     function askPassword(retry) {
@@ -1543,6 +1683,7 @@ try {
           ? "รหัสผ่านไม่ถูกต้อง ลองอีกครั้ง"
           : "กรุณาใส่รหัสผ่านเพื่อเปิดไฟล์";
         input.value = "";
+        dialog.returnValue = ""; // กดปิดด้วย Esc ต้องไม่ใช้ค่าจากรอบก่อน
 
         dialog.addEventListener("close", () => {
           resolve(dialog.returnValue === "ok" ? input.value : null);
@@ -1660,10 +1801,16 @@ try {
       }
       if (run.length >= 5) run.forEach(x => remove.add(x));
 
-      // 3) บล็อกที่มีแต่รูป (หน้าปก/ภาพประกอบช่วงต้น)
+      // 3) บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
+      //    หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
+      //    เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
       for (let k = 0; k < limit; k++) {
-        if (blocks[k].querySelector("img") && !textOf(blocks[k])) {
-          remove.add(blocks[k]);
+        const el = blocks[k];
+        if (remove.has(el)) continue;
+        if (el.querySelector("img") && !textOf(el)) {
+          remove.add(el);
+        } else if (textOf(el)) {
+          break;
         }
       }
 
@@ -1806,7 +1953,7 @@ try {
             }
           }
 
-          if (mode === "ocr" || (mode === "auto" && needsOcr(blocks))) {
+          if (mode === "ocr" || (mode === "auto" && await autoNeedsOcr(page, blocks))) {
             if (!worker) worker = await createOcrWorker(request);
             checkCancelled(request);
 
@@ -1860,19 +2007,9 @@ try {
         let blocks;
 
         if (record.ocr) {
-          let text = record.ocr.text;
-          if (isHeaderFooter) {
-            const dropSet = new Set(
-              record.ocr.bandLines
-                .filter(item => isHeaderFooter(item.band, item.text))
-                .map(item => item.text)
-            );
-            if (dropSet.size) {
-              text = text.split("\n")
-                .filter(line => !dropSet.has(cleanOcrLine(line)))
-                .join("\n");
-            }
-          }
+          const text = isHeaderFooter
+            ? stripOcrHeaderFooter(record.ocr, isHeaderFooter)
+            : record.ocr.text;
           blocks = ocrTextToBlocks(text);
         } else {
           let lines = record.lines;
@@ -1931,8 +2068,13 @@ try {
     async function ensureDocBlocks() {
       if (docBlocks.length && !docBlocksDirty) return;
 
+      // กันการแข่งกัน: ถ้ามีการเรียกใหม่ (หรือเปลี่ยน/ปิดเอกสาร) ระหว่างรอ
+      // ผลของรอบเก่าต้องไม่ไปทับ docBlocks
+      const token = ++docBlocksToken;
+      const source = sourceHtml;
+
       const template = document.createElement("template");
-      template.innerHTML = sourceHtml;
+      template.innerHTML = source;
       const blocks = [...template.content.children];
 
       const loader = document.createElement("div");
@@ -1947,8 +2089,92 @@ try {
         loader.remove();
       }
 
+      if (token !== docBlocksToken || source !== sourceHtml) return;
       docBlocks = blocks;
+      docSnippets = blocks.map(blockSnippet);
       docBlocksDirty = false;
+    }
+
+    function blockSnippet(el) {
+      return el.textContent.replace(/\s+/g, " ").trim().slice(0, 80);
+    }
+
+    /* ----- ตำแหน่งการอ่าน -----
+       ใช้ "บล็อกแรกของหน้า" แทนเลขหน้า เพราะเลขหน้าเปลี่ยนเมื่อแบ่งหน้าใหม่
+       เก็บข้อความย่อของบล็อกไว้ด้วย เผื่อจำนวนบล็อกเปลี่ยน (เช่น ประมวลผลใหม่
+       ด้วยตัวเลือกต่างกัน) จะได้หาบล็อกเดิมเจอ */
+    function currentAnchor() {
+      if (!pageFirstBlock.length) return pendingRestore;
+      const block = pageFirstBlock[Math.min(currentPage, pageFirstBlock.length - 1)];
+      return { block, snippet: docSnippets[block] || "" };
+    }
+
+    function resolveAnchor(anchor) {
+      if (!anchor || !docBlocks.length) return -1;
+      const guess = Math.max(0, Math.min(anchor.block | 0, docBlocks.length - 1));
+      if (anchor.snippet && docSnippets[guess] !== anchor.snippet) {
+        // หาบล็อกที่ข้อความตรงกันซึ่งอยู่ใกล้ตำแหน่งเดิมที่สุด
+        let best = -1;
+        for (let i = 0; i < docSnippets.length; i++) {
+          if (docSnippets[i] === anchor.snippet &&
+              (best < 0 || Math.abs(i - guess) < Math.abs(best - guess))) best = i;
+        }
+        if (best >= 0) return best;
+      }
+      return guess;
+    }
+
+    // หน้าสุดท้ายที่บล็อกแรกไม่เกิน block = หน้าที่มีบล็อกนั้น
+    function pageOfBlock(block) {
+      let page = 0;
+      for (let p = 0; p < pageFirstBlock.length; p++) {
+        if (pageFirstBlock[p] <= block) page = p;
+        else break;
+      }
+      return page;
+    }
+
+    /* ----- จำหน้าที่อ่านค้างของแต่ละไฟล์ (localStorage) ----- */
+    const POS_KEY = "aun-sabai-pos-v1";
+    const POS_MAX_FILES = 30;
+
+    function fileKey(file) {
+      return file ? `${file.name}|${file.size}|${file.lastModified}` : "";
+    }
+
+    function loadPositions() {
+      try { return JSON.parse(localStorage.getItem(POS_KEY)) || {}; }
+      catch { return {}; }
+    }
+
+    function savedAnchorFor(file) {
+      if (!$("rememberPos").checked || !file) return null;
+      const entry = loadPositions()[fileKey(file)];
+      return entry && typeof entry.block === "number" ? entry : null;
+    }
+
+    function savePositionSoon() {
+      clearTimeout(savePosTimer);
+      savePosTimer = setTimeout(savePosition, 500);
+    }
+
+    function savePosition() {
+      if (!$("rememberPos").checked || !lastFile || !pageElements.length || readingView) return;
+      const anchor = currentAnchor();
+      if (!anchor) return;
+      try {
+        const all = loadPositions();
+        all[fileKey(lastFile)] = {
+          block: anchor.block,
+          snippet: anchor.snippet,
+          page: currentPage + 1,
+          t: Date.now()
+        };
+        const keys = Object.keys(all)
+          .sort((a, b) => (all[b].t || 0) - (all[a].t || 0));
+        keys.slice(POS_MAX_FILES).forEach(k => delete all[k]);
+        localStorage.setItem(POS_KEY, JSON.stringify(all));
+      } catch { /* localStorage อาจเต็มหรือถูกปิด */ }
     }
 
     function pageTargetHeight() {
@@ -1959,11 +2185,30 @@ try {
       return (size || 17) * (lh || 1.75) * (lines || 50);
     }
 
-    async function paginate(fromPage = 0) {
+    async function paginate(fromPage = 0, anchor = null) {
       if (!sourceHtml) return 0;
 
       const token = ++paginateToken;
       docBlocksDirty = true;
+
+      // กำลังอ่านออกเสียงอยู่: element เดิมจะถูกแทนที่ทั้งหมด
+      // จึงจำบล็อกที่กำลังอ่าน แล้วหยุดไว้ก่อน เพื่ออ่านต่อจากจุดเดิมหลังแบ่งหน้าใหม่
+      // (เก็บไว้ในตัวแปรระดับโมดูล เผื่อ paginate รอบนี้ถูกรอบใหม่แทรก)
+      paginateNote = "";
+      if (!$("stopBtn").disabled) {
+        let block;
+        if (highlighted && typeof highlighted._i === "number") {
+          block = highlighted._i;
+        } else {
+          const page = pendingPage >= 0 ? pendingPage : speechPage;
+          block = pageFirstBlock[page] ?? 0;
+        }
+        paginateResume = {
+          block,
+          paused: delayPaused || (speechSupported && speechSynthesis.paused)
+        };
+        stopReading();
+      }
 
       pagesHost.replaceChildren();
       pageElements = [];
@@ -1971,7 +2216,7 @@ try {
       updateNav();
 
       await ensureDocBlocks();
-      if (token !== paginateToken) return 0;
+      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
 
       // คอนเทนเนอร์วัดขนาด (ซ่อนนอกจอ กว้างเท่าหน้าจริง)
       const measure = document.createElement("div");
@@ -2056,7 +2301,31 @@ try {
       lastLayoutWidth = pagesHost.clientWidth;
       updateNav();
       updateLanguage();
+
+      // กลับไปตำแหน่งเดิม (บล็อกเดิม) แทนเลขหน้าเดิม
+      const anchorBlock = resolveAnchor(anchor);
+      if (anchorBlock >= 0) fromPage = pageOfBlock(anchorBlock);
+      pendingRestore = null;
+
+      const resume = paginateResume;
+      paginateResume = null;
+      let resumePage = -1;
+      if (resume) {
+        resumePage = pageOfBlock(resume.block);
+        fromPage = resumePage;
+      }
+
       showPage(Math.max(0, Math.min(fromPage, total - 1)), false);
+
+      if (resume) {
+        if (resume.paused) {
+          // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
+          paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
+        } else {
+          paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
+          playFrom(resumePage, resume.block);
+        }
+      }
 
       return total;
     }
@@ -2072,10 +2341,40 @@ try {
       });
 
       updateNav();
+      savePositionSoon();
 
       if (scroll) {
         pageElements[index].scrollIntoView({ behavior: "smooth", block: "start" });
       }
+    }
+
+    /* เปลี่ยนหน้าโดยผู้ใช้ (ปุ่ม/ลูกศร/ช่องเลขหน้า/ลิงก์ภายใน)
+       ถ้ากำลังอ่านออกเสียงอยู่ ให้ย้ายเสียงไปอ่านหน้าใหม่ด้วย (หน่วงเล็กน้อย
+       เผื่อกดเปลี่ยนหลายหน้าติดกัน) ถ้าพักเสียงไว้ ให้หยุดการอ่าน */
+    function goToPage(index, scroll = true) {
+      if (!pageElements.length) return;
+      index = Math.max(0, Math.min(index, pageElements.length - 1));
+      if (index === currentPage && !navReadTimer) {
+        if (scroll) showPage(index, true);
+        return;
+      }
+
+      const reading = !$("stopBtn").disabled || !!navReadTimer;
+      const paused = delayPaused || (speechSupported && speechSynthesis.paused);
+
+      if (reading) {
+        stopReading(); // ล้าง navReadTimer เดิมด้วย
+        if (paused) {
+          setStatus(`หยุดเสียงที่พักไว้ · หน้า ${index + 1} / ${pageElements.length}`);
+        } else {
+          navReadTimer = setTimeout(() => {
+            navReadTimer = 0;
+            playFrom(currentPage);
+          }, 450);
+        }
+      }
+
+      showPage(index, scroll);
     }
 
     function updateNav() {
@@ -2107,15 +2406,19 @@ try {
     /* ================= มุมมองอ่านต่อเนื่อง ================= */
 
     async function buildReadingArticle() {
+      const source = sourceHtml;
       await ensureDocBlocks();
+      if (!sourceHtml || source !== sourceHtml || docBlocksDirty) return;
 
-      const startFromCurrent =
-        $("readFromPage").checked && pageFirstBlock.length > 0;
       let startIndex = 0;
-      if (startFromCurrent) {
-        const anchor = pageFirstBlock[
-          Math.min(currentPage, pageFirstBlock.length - 1)];
-        if (typeof anchor === "number") startIndex = anchor;
+      if ($("readFromPage").checked) {
+        if (pageFirstBlock.length > 0) {
+          const anchor = pageFirstBlock[
+            Math.min(currentPage, pageFirstBlock.length - 1)];
+          if (typeof anchor === "number") startIndex = anchor;
+        } else if (pendingRestore) {
+          startIndex = Math.max(0, resolveAnchor(pendingRestore));
+        }
       }
 
       const frag = document.createDocumentFragment();
@@ -2138,6 +2441,7 @@ try {
         ? "↩ กลับมุมมองแบ่งหน้า"
         : "📖 Reading mode (Edge)";
       stopReading();
+      paginateResume = null;
 
       if (readingView) {
         await buildReadingArticle();
@@ -2148,8 +2452,10 @@ try {
         $("readerArticle").hidden = true;
 
         if (paginationDirty || !pageElements.length) {
-          const count = await paginate(currentPage);
-          setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}`);
+          const count = await paginate(currentPage, currentAnchor());
+          if (count) {
+            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+          }
         } else {
           showPage(currentPage, false);
           setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
@@ -2176,16 +2482,50 @@ try {
       $("closeDocBtn").disabled = !loaded;
     }
 
+    // ลิงก์ภายนอกเปิดแท็บใหม่ (ไม่ให้หลุดออกจากเอกสารที่กำลังอ่าน)
+    // ลิงก์ภายใน (#...) เช่นสารบัญ/เชิงอรรถ ปล่อยไว้ให้ onInternalLink จัดการ
+    function prepareLinks(html) {
+      if (!html.includes("<a")) return html;
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      template.content.querySelectorAll("a[href]").forEach(a => {
+        if (a.getAttribute("href").startsWith("#")) return;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      });
+      return template.innerHTML;
+    }
+
+    // ลิงก์ภายในเอกสาร: ปลายทางอาจอยู่คนละหน้า จึงต้องเปลี่ยนหน้าก่อนเลื่อน
+    function onInternalLink(event) {
+      const link = event.target.closest('a[href^="#"]');
+      if (!link) return;
+      const id = decodeURIComponent(link.getAttribute("href").slice(1));
+      if (!id) return;
+
+      const target = pagesHost.querySelector(`[id="${CSS.escape(id)}"], a[name="${CSS.escape(id)}"]`);
+      if (!target) return;
+      event.preventDefault();
+
+      const index = pageElements.findIndex(sheet => sheet.contains(target));
+      if (index < 0) return;
+      goToPage(index, false);
+      requestAnimationFrame(() =>
+        target.scrollIntoView({ behavior: "smooth", block: "center" }));
+    }
+
     async function renderDocument(name, html, note) {
-      let clean = DOMPurify.sanitize(html || "");
+      let clean = prepareLinks(DOMPurify.sanitize(html || ""));
       if (!clean.trim()) clean = "<p>ไม่พบเนื้อหาที่แสดงผลได้</p>";
 
       sourceHtml = clean;
       currentFileName = name;
+      paginateResume = null;
       docBlocksDirty = true;
       pageFirstBlock = [];
       currentPage = 0;
       translationWatchActive = true;
+      pendingRestore = savedAnchorFor(lastFile); // หน้าที่อ่านค้างไว้ของไฟล์นี้
 
       // ตรวจภาษาของเอกสารแล้วตั้งค่าให้อัตโนมัติ
       const template = document.createElement("template");
@@ -2199,6 +2539,7 @@ try {
         languageSelect.value = "en";
       }
       saveSettings();
+      refreshAutoVoiceLabel();
 
       $("welcome").hidden = true;
       $("documentTitle").textContent = name;
@@ -2221,9 +2562,13 @@ try {
         $("readerArticle").hidden = false;
         setStatus("เปิดเอกสารในมุมมองอ่านต่อเนื่อง · กด F9 เพื่อเปิด Reading mode ของ Edge");
       } else {
-        const count = await paginate(0);
+        const restoring = !!pendingRestore;
+        const count = await paginate(0, pendingRestore);
+        if (!count) return; // ถูก paginate รอบใหม่แทรก / เอกสารถูกปิดระหว่างรอ
         setStatus(
-          `แบ่งเนื้อหาเป็น ${count} หน้า · หน้าละประมาณ ${$("pageLength").value} บรรทัด` +
+          (restoring && currentPage > 0
+            ? `เปิดต่อจากที่อ่านค้างไว้ · หน้า ${currentPage + 1} / ${count} (กด Home เพื่อไปหน้าแรก)`
+            : `แบ่งเนื้อหาเป็น ${count} หน้า · หน้าละประมาณ ${$("pageLength").value} บรรทัด`) +
           (note ? ` · ${note}` : "")
         );
       }
@@ -2252,8 +2597,7 @@ try {
         return;
       }
 
-      lastFile = file;
-      $("reprocessBtn").disabled = !isPdf;
+      // ยังไม่เปลี่ยน lastFile จนกว่าจะเปิดสำเร็จ (ถ้าล้มเหลว เอกสารเดิมยังแสดงอยู่)
       setStatus(`กำลังเปิด ${file.name}…`);
 
       try {
@@ -2262,23 +2606,31 @@ try {
           : await convertDocx(file);
 
         checkCancelled(request);
+        lastFile = file;
+        retryFile = null;
+        updateReprocessBtn();
         await renderDocument(file.name, html, note);
       } catch (error) {
         if (request !== fileRequest ||
             (error && error.name === "AbortError")) return;
 
         console.error(error);
+        if (file !== lastFile) retryFile = file;
+        updateReprocessBtn();
+        const keep = sourceHtml && file !== lastFile
+          ? ` · ยังแสดง «${currentFileName}» อยู่`
+          : "";
 
         if (error && error.message === "LIBRARY_LOAD_FAILED") {
-          setStatus("โหลดไลบรารีไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต", "error");
+          setStatus("โหลดไลบรารีไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต" + keep, "error");
         } else if (error && error.name === "PasswordException") {
-          setStatus("ไม่สามารถเปิด PDF ที่มีรหัสผ่านได้", "error");
+          setStatus("ไม่สามารถเปิด PDF ที่มีรหัสผ่านได้" + keep, "error");
         } else if (error && error.name === "InvalidPDFException") {
-          setStatus("ไฟล์ PDF เสียหายหรือไม่ใช่ PDF ที่ถูกต้อง", "error");
+          setStatus("ไฟล์ PDF เสียหายหรือไม่ใช่ PDF ที่ถูกต้อง" + keep, "error");
         } else if (isPdf) {
-          setStatus("เปิด PDF ไม่สำเร็จ ลองเปลี่ยน «โหมด PDF» แล้วกด «ประมวลผล PDF ใหม่»", "error");
+          setStatus("เปิด PDF ไม่สำเร็จ ลองเปลี่ยน «โหมด PDF» แล้วกด «ประมวลผล PDF ใหม่»" + keep, "error");
         } else {
-          setStatus("เปิดไฟล์ไม่สำเร็จ กรุณาตรวจสอบไฟล์ DOCX", "error");
+          setStatus("เปิดไฟล์ไม่สำเร็จ กรุณาตรวจสอบไฟล์ DOCX" + keep, "error");
         }
       } finally {
         if (request === fileRequest) hideProgress();
@@ -2288,10 +2640,15 @@ try {
     function clearDocument() {
       cancelProcessing();
       stopReading();
+      clearTimeout(renderTimer);
+      paginateToken++;   // ยกเลิก paginate() ที่ค้างอยู่ ไม่ให้วาดเอกสารเก่ากลับมา
+      paginateResume = null;
+      docBlocksToken++;
 
       sourceHtml = "";
       currentFileName = "";
       lastFile = null;
+      retryFile = null;
       docBlocks = [];
       docBlocksDirty = true;
       pageFirstBlock = [];
@@ -2307,11 +2664,13 @@ try {
       }
 
       pagesHost.replaceChildren();
+      $("readerBody").replaceChildren();
+      $("readerTitle").textContent = "";
       $("readerArticle").hidden = true;
       $("welcome").hidden = false;
       $("fileCard").hidden = true;
       $("audioPanel").hidden = true;
-      $("reprocessBtn").disabled = true;
+      updateReprocessBtn();
 
       $("documentTitle").textContent = "พร้อมสำหรับการอ่าน";
       document.title = "อ่านสบาย — DOCX & PDF Reader";
@@ -2380,10 +2739,19 @@ try {
     }
 
     // ป้ายของตัวเลือก "อัตโนมัติ" ในช่องเสียง (บอกโหมดที่ตั้งไว้)
+    // พร้อมชื่อเสียงที่จะถูกใช้จริงตอนนี้ (คำนวณใหม่ตามภาษา/การแปล)
     function autoVoiceLabel() {
-      return ($("voiceMode").value || "thai") === "auto"
+      const base = ($("voiceMode").value || "thai") === "auto"
         ? "อัตโนมัติ (ตามภาษาเอกสาร)"
         : "อัตโนมัติ (Premwadee — ไทยธรรมชาติ)";
+      const index = defaultVoiceIndex();
+      return index >= 0 ? `${base} · ${voices[index].name}` : base;
+    }
+
+    function refreshAutoVoiceLabel() {
+      if (voiceSelect.options.length && voiceSelect.options[0].value === "") {
+        voiceSelect.options[0].textContent = autoVoiceLabel();
+      }
     }
 
     function updateVoiceHint() {
@@ -2460,11 +2828,11 @@ try {
       if (thaiGroup.children.length) voiceSelect.append(thaiGroup);
       if (otherGroup.children.length) voiceSelect.append(otherGroup);
 
+      // ไม่ได้เลือกเสียงเอง: คงไว้ที่ "อัตโนมัติ" ("") เพื่อให้ resolveVoice()
+      // เลือกเสียงใหม่ทุกครั้งตามภาษาเอกสาร/การแปลในขณะนั้น
       let index = -1;
       if (userPickedVoice && pickedVoiceKey) {
         index = voices.findIndex(v => `${v.name}|${v.lang}` === pickedVoiceKey);
-      } else if (!userPickedVoice) {
-        index = defaultVoiceIndex();
       }
 
       voiceSelect.value = index >= 0 ? String(index) : "";
@@ -2585,11 +2953,14 @@ try {
     }
 
     function stopReading() {
+      clearTimeout(navReadTimer);
+      navReadTimer = 0;
       speechSession++;
       utteranceId++;
       currentUtterance = null;
       clearTimeout(pageDelayTimer);
       delayPending = false;
+      delayPaused = false;
       speechLoading = false;
       pendingPage = -1;
       speechItems = [];
@@ -2643,12 +3014,19 @@ try {
       await waitForTranslation(pageIndex, session);
       if (session !== speechSession) return;
 
+      refreshAutoVoiceLabel(); // การแปลของ Edge อาจเปลี่ยนเสียงอัตโนมัติ
       const voice = resolveVoice();
       const lang = (voice && voice.lang) || "th-TH";
       speechItems = collectPageItems(pageIndex, lang);
-      speechIndex = from === "last"
-        ? Math.max(0, speechItems.length - 1)
-        : 0;
+      if (typeof from === "number") {
+        // เริ่มจากบล็อกที่ระบุ (ใช้ตอนอ่านต่อหลังแบ่งหน้าใหม่)
+        const at = speechItems.findIndex(item => item.element._i >= from);
+        speechIndex = at >= 0 ? at : 0;
+      } else {
+        speechIndex = from === "last"
+          ? Math.max(0, speechItems.length - 1)
+          : 0;
+      }
       currentlySpeakingIndex = -1;
       speechLoading = false;
 
@@ -2666,7 +3044,12 @@ try {
     }
 
     // อ่านจบหน้า: เลื่อนไปหน้าถัดไป พักสักครู่ แล้วค่อยอ่านต่อ
-    function advancePage(session, delay = PAGE_DELAY_MS) {
+    // เวลาพักระหว่างหน้า (ตั้งได้ในแถบตั้งค่า)
+    function pageDelayMs() {
+      return (Number($("pageDelay").value) || 0) * 1000;
+    }
+
+    function advancePage(session, delay = pageDelayMs()) {
       if (session !== speechSession) return;
 
       const next = speechPage + 1;
@@ -2693,11 +3076,24 @@ try {
       );
 
       delayPending = true;
+      delayPaused = false;
+      scheduleDelay(session, next, delay);
+    }
+
+    function scheduleDelay(session, next, delay) {
       clearTimeout(pageDelayTimer);
+      delayDeadline = Date.now() + delay;
       pageDelayTimer = setTimeout(() => {
         delayPending = false;
         startPage(session, next);
       }, delay);
+    }
+
+    // ออกจากสถานะ "พักระหว่างรอหน้าใหม่" (ใช้ตอนกดข้าม/ย้อน)
+    function clearDelayPause() {
+      if (!delayPaused) return;
+      delayPaused = false;
+      $("pauseBtn").textContent = "⏸ พัก";
     }
 
     function speakNext(session) {
@@ -2733,11 +3129,32 @@ try {
         if (session !== speechSession || id !== utteranceId) return;
         if (["canceled", "interrupted"].includes(event.error)) return;
         stopReading();
-        setStatus("อ่านออกเสียงไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต หรือลองเลือกเสียงอื่น", "error");
+        setStatus(speechErrorMessage(event.error), "error");
       };
 
       currentUtterance = utterance; // กัน utterance โดน GC ก่อน onend (บั๊ก Chrome)
       speechSynthesis.speak(utterance);
+    }
+
+    function speechErrorMessage(code) {
+      switch (code) {
+        case "not-allowed":
+          return "เบราว์เซอร์ไม่อนุญาตให้เล่นเสียง กรุณากด «▶ อ่านจากหน้านี้» อีกครั้ง";
+        case "network":
+        case "synthesis-unavailable":
+          return "เสียงออนไลน์ใช้งานไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต หรือลองเลือกเสียงอื่น";
+        case "voice-unavailable":
+        case "language-unavailable":
+          return "เสียงที่เลือกใช้ไม่ได้ กรุณาเลือกเสียงอื่น";
+        case "audio-busy":
+        case "audio-hardware":
+          return "อุปกรณ์เสียงไม่ว่างหรือใช้งานไม่ได้ ลองใหม่อีกครั้ง";
+        case "text-too-long":
+          return "ข้อความยาวเกินไปสำหรับเสียงนี้ ลองเลือกเสียงอื่น";
+        default:
+          return "อ่านออกเสียงไม่สำเร็จ" + (code ? ` (${code})` : "") +
+            " ลองกดอ่านใหม่ หรือเลือกเสียงอื่น";
+      }
     }
 
     function skipNext() {
@@ -2747,6 +3164,7 @@ try {
       if (delayPending) {
         clearTimeout(pageDelayTimer);
         delayPending = false;
+        clearDelayPause();
         const next = pendingPage;
         pendingPage = -1;
         startPage(speechSession, next);
@@ -2793,6 +3211,7 @@ try {
       if (delayPending) {
         clearTimeout(pageDelayTimer);
         delayPending = false;
+        clearDelayPause();
         pendingPage = -1;
         speechLoading = false;
         showPage(speechPage, false);
@@ -2840,7 +3259,7 @@ try {
       setTimeout(() => speakNext(session), 30);
     }
 
-    function playFrom(pageIndex) {
+    function playFrom(pageIndex, fromBlock) {
       if (!speechSupported || readingView || !pageElements.length) return;
 
       stopReading();
@@ -2850,11 +3269,30 @@ try {
         $(id).disabled = false;
       });
 
-      startPage(session, pageIndex);
+      startPage(session, pageIndex,
+        typeof fromBlock === "number" ? fromBlock : "first");
     }
 
     function togglePause() {
       if (!speechSupported) return;
+
+      // กำลังนับถอยหลังก่อนอ่านหน้าใหม่: พัก/เล่นต่อที่ตัวนับเวลา
+      if (delayPending) {
+        if (delayPaused) {
+          delayPaused = false;
+          scheduleDelay(speechSession, pendingPage, delayRemaining);
+          $("pauseBtn").textContent = "⏸ พัก";
+          setStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
+            `${Math.ceil(delayRemaining / 1000)} วินาที`);
+        } else {
+          clearTimeout(pageDelayTimer);
+          delayRemaining = Math.max(0, delayDeadline - Date.now());
+          delayPaused = true;
+          $("pauseBtn").textContent = "▶ เล่นต่อ";
+          setStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
+        }
+        return;
+      }
 
       if (speechSynthesis.paused) {
         speechSynthesis.resume();
@@ -2877,7 +3315,9 @@ try {
       if (document.querySelector("dialog[open]")) return;
 
       if (event.key === "F9") {
-        if (sourceHtml) {
+        // อยู่ในมุมมองอ่านต่อเนื่องแล้ว: ปล่อย F9 ให้ Edge เปิด Reading mode
+        // (ไม่ดักและไม่สลับกลับ) ใช้ปุ่ม «↩ กลับมุมมองแบ่งหน้า» เพื่อกลับ
+        if (sourceHtml && !readingView) {
           event.preventDefault();
           toggleReadingView();
         }
@@ -2891,7 +3331,7 @@ try {
 
       if (!sourceHtml) return;
 
-      if (event.altKey &&
+      if (event.altKey && !event.ctrlKey && !event.metaKey &&
           (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
         if (event.key === "ArrowRight") skipNext();
@@ -2899,20 +3339,30 @@ try {
         return;
       }
 
+      // ปล่อยคีย์ผสมอื่น (Ctrl/Meta/Shift + ลูกศร) ให้เบราว์เซอร์/ระบบตามปกติ
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+
       if (event.key === "ArrowRight") {
         event.preventDefault();
-        showPage(currentPage + 1);
+        goToPage(currentPage + 1);
         return;
       }
 
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        showPage(currentPage - 1);
+        goToPage(currentPage - 1);
+        return;
+      }
+
+      if (event.key === "Home" || event.key === "End") {
+        if (readingView || !pageElements.length) return;
+        event.preventDefault();
+        goToPage(event.key === "Home" ? 0 : pageElements.length - 1);
         return;
       }
 
       if (event.key === " " && speechSupported &&
-          (speechSynthesis.speaking || speechSynthesis.paused)) {
+          (speechSynthesis.speaking || speechSynthesis.paused || delayPending)) {
         event.preventDefault();
         togglePause();
       }
@@ -2932,8 +3382,10 @@ try {
         const width = pagesHost.clientWidth;
         if (width && Math.abs(width - lastLayoutWidth) < 32) return;
 
-        const count = await paginate(currentPage);
-        setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}`);
+        const count = await paginate(currentPage, currentAnchor());
+        if (count) {
+          setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+        }
       }, 350);
     }
 
@@ -3006,6 +3458,10 @@ try {
       $("ocrLang").value = saved.ocrLang || "tha+eng";
       $("sourceLanguage").value = saved.sourceLanguage || "en";
       $("readFromPage").checked = saved.readFromPage !== false;
+      $("rememberPos").checked = saved.rememberPos !== false;
+      $("pageDelay").value = ["0", "1", "3", "5"].includes(String(saved.pageDelay))
+        ? String(saved.pageDelay)
+        : "5";
       $("rateInput").value = saved.rate || "0.9";
       $("rateValue").textContent =
         Number($("rateInput").value).toFixed(2) + "×";
@@ -3052,7 +3508,7 @@ try {
 
       $("pdfMode").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".pdf")) {
+        if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกโหมด PDF แล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3063,10 +3519,9 @@ try {
 
       $("skipFrontMatter").addEventListener("change", () => {
         saveSettings();
-        if (!lastFile) return;
-        if (lastFile.name.toLowerCase().endsWith(".docx")) {
+        if (isDocxFile(lastFile)) {
           openFile(lastFile);
-        } else {
+        } else if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกการตั้งค่าแล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3075,7 +3530,7 @@ try {
 
       $("pdfStripHeaderFooter").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".pdf")) {
+        if (isPdfFile(reprocessTarget())) {
           setStatus("บันทึกการตั้งค่าแล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
         }
       });
@@ -3084,7 +3539,7 @@ try {
 
       $("docxStripImages").addEventListener("change", () => {
         saveSettings();
-        if (lastFile && lastFile.name.toLowerCase().endsWith(".docx")) {
+        if (isDocxFile(lastFile)) {
           openFile(lastFile); // ประมวลผล DOCX ใหม่ตามตัวเลือก
         }
       });
@@ -3092,7 +3547,21 @@ try {
       $("sourceLanguage").addEventListener("change", () => {
         updateLanguage();
         saveSettings();
+        refreshAutoVoiceLabel();
       });
+
+      $("rememberPos").addEventListener("change", () => {
+        saveSettings();
+        if ($("rememberPos").checked) {
+          savePosition();
+          setStatus("จะจำหน้าที่อ่านค้างของแต่ละไฟล์ไว้ในเบราว์เซอร์นี้");
+        } else {
+          try { localStorage.removeItem(POS_KEY); } catch { /* ไม่เป็นไร */ }
+          setStatus("ปิดการจำหน้าที่อ่านค้าง และลบตำแหน่งที่เคยบันทึกไว้แล้ว");
+        }
+      });
+
+      $("pageDelay").addEventListener("change", saveSettings);
 
       $("readFromPage").addEventListener("change", () => {
         saveSettings();
@@ -3106,7 +3575,15 @@ try {
       });
 
       $("reprocessBtn").addEventListener("click", () => {
-        if (lastFile) openFile(lastFile);
+        const file = reprocessTarget();
+        if (file) openFile(file);
+      });
+
+      $("cancelBtn").addEventListener("click", () => {
+        cancelProcessing();
+        setStatus(sourceHtml
+          ? "ยกเลิกการประมวลผลแล้ว · ยังแสดงเอกสารเดิมอยู่"
+          : "ยกเลิกการประมวลผลแล้ว");
       });
 
       // ไดอะล็อกช่วยเหลือ
@@ -3141,17 +3618,24 @@ try {
         $("fullscreenBtn").textContent = active ? "✕ ออกจากเต็มจอ" : "⛶ เต็มจอ";
       });
 
+      // ลิงก์ภายในเอกสาร (สารบัญ/เชิงอรรถ) ข้ามหน้าได้
+      pagesHost.addEventListener("click", onInternalLink);
+
       // นำทางหน้า
       document.querySelectorAll("[data-nav]").forEach(nav => {
         nav.addEventListener("click", event => {
           const go = event.target.closest("[data-go]");
-          if (go) showPage(currentPage + Number(go.dataset.go));
+          if (go) goToPage(currentPage + Number(go.dataset.go));
         });
 
         const input = nav.querySelector("[data-page-input]");
         input.addEventListener("change", () => {
-          const value = Number(input.value);
-          if (Number.isFinite(value) && value >= 1) showPage(value - 1);
+          const value = Math.floor(Number(input.value));
+          if (input.value !== "" && Number.isFinite(value) && value >= 1) {
+            goToPage(value - 1);
+          } else {
+            updateNav(); // ค่าไม่ถูกต้อง: คืนเป็นเลขหน้าปัจจุบัน
+          }
         });
         input.addEventListener("keydown", event => {
           if (event.key === "Enter") input.blur();
@@ -3164,16 +3648,9 @@ try {
 
         if (!speechSupported || !voices.length) return;
 
-        // อัปเดตป้ายตัวเลือก "อัตโนมัติ" และเสียงที่เลือกไว้
-        // (แก้บั๊ก SyntaxError: ห้ามใช้ ?. ทางซ้ายของเครื่องหมาย =)
-        if (voiceSelect.options.length) {
-          voiceSelect.options[0].textContent = autoVoiceLabel();
-        }
-
-        if (!userPickedVoice) {
-          const index = defaultVoiceIndex();
-          voiceSelect.value = index >= 0 ? String(index) : "";
-        }
+        // อัปเดตป้ายตัวเลือก "อัตโนมัติ" (เสียงจริงคำนวณตอนอ่าน)
+        if (!userPickedVoice) voiceSelect.value = "";
+        refreshAutoVoiceLabel();
         updateVoiceHint();
       });
 
