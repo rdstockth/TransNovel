@@ -794,6 +794,14 @@ try {
           </div>
 
           <div class="setting">
+            <label for="ocrEngine">เครื่อง OCR</label>
+            <select id="ocrEngine">
+              <option value="openthai" selected>OpenThai 2.2 (ไทย/อังกฤษ)</option>
+              <option value="tesseract">Tesseract (หลายภาษา)</option>
+            </select>
+          </div>
+
+          <div class="setting">
             <label for="ocrLang">ภาษา OCR</label>
             <select id="ocrLang">
               <option value="tha+eng" selected>ไทย + อังกฤษ</option>
@@ -885,6 +893,9 @@ try {
 
           <p class="note">
             ไฟล์และ OCR ประมวลผลภายในเบราว์เซอร์ทั้งหมด ไม่มีการอัปโหลดไปยังเซิร์ฟเวอร์
+            OCR ภาษาไทย/อังกฤษใช้ OpenThai 2.2 ของ iApp (Apache-2.0)
+            ครั้งแรกจะดาวน์โหลดโมเดลประมาณ 23 MB จาก Hugging Face และ jsDelivr
+            ภาษาอื่นใช้ Tesseract
             เสียง Premwadee เป็นเสียงออนไลน์แบบธรรมชาติของ Edge
             ต้องเปิดด้วย Edge และเชื่อมต่ออินเทอร์เน็ต
           </p>
@@ -951,7 +962,7 @@ try {
           <li>
             <span aria-hidden="true">🔎</span>
             <div><strong>รองรับ PDF สแกน</strong>
-              <small>ใช้ OCR ประมวลผลในเครื่อง ไม่ส่งไฟล์ออกไป</small></div>
+              <small>OCR ไทยด้วย OpenThai 2.2 ประมวลผลในเครื่อง ไม่ส่งไฟล์ออกไป</small></div>
           </li>
         </ul>
         <button id="welcomePickBtn" class="primary" type="button">เลือกไฟล์เพื่อเริ่มอ่าน</button>
@@ -1074,6 +1085,1092 @@ try {
     <menu><button class="secondary" type="button" data-close>ปิด</button></menu>
   </dialog>
 
+  <!-- เอนจิน OpenThai OCR (รันใน Web Worker — ไม่ถูกรันในหน้านี้โดยตรง) -->
+  <script type="text/plain" id="openthaiWorkerSrc">
+/* OpenThai2.2-OCR-Text (iApp Technology, Apache-2.0) — พอร์ตเป็น JavaScript สำหรับเบราว์เซอร์
+   Copyright iApp Technology (โมเดลและ runtime ต้นฉบับ) · PP-OCRv6 (c) PaddlePaddle Authors
+   Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0
+   ต้นฉบับ: runtime/line_engine.py + runtime/thai_norm.py ของ
+   https://huggingface.co/iapp/OpenThai2.2-OCR-Text-20261127 (revision 81237a7e)
+   พอร์ต: ตรวจจับบรรทัด (DB) → แยกบรรทัดที่ช่องว่างกว้าง → รู้จำ (CTC) + rec2 สำหรับฟอนต์ไม่มีหัว
+   → กรองบรรทัดขยะ → ลำดับการอ่าน (รวมหลายคอลัมน์) → ตัวจำแนก ๙ → จัดรูปแบบข้อความไทย
+   รวมการหมุนหน้า (ตะแคง/กลับหัว) และแก้หน้าเอียง
+   ไม่ได้พอร์ต: การดึงวรรณยุกต์ลอย (หนังสือเก่า) และการแผ่ภาพถ่ายโค้ง (dewarp) */
+"use strict";
+
+let ORT = null;
+const M = {};          // det, rec, rec2, judge9 (InferenceSession)
+let CHARS = null;      // ["", ...dict, " "]
+
+const CFG = {
+  det: { limit: 1280, thresh: 0.2, box_thresh: 0.4, unclip: 1.4, min_size: 3, max_candidates: 3000, split_gap: 1.2 },
+  rec: { height: 48, max_w: 3200, batch: 16, drop_below: 0.8, min_chars: 2, min_chars_digits: 1,
+         min_chars_digits_height: 0.62, min_chars_latin: true, junk_below: 0.9, junk_invalid: 0.05 },
+  ori: { enabled: true, sample: 8, flip_below: 0.8, flip_margin: 0.15, deskew_above: 2.5 },
+  cols: { list_rep: 0.6, list_facing: 0, list_max_w: 10, list_enum: 0 },
+  rec2: { min_mixed: 1 },
+  judge9: { threshold: 0.95 },
+  join: { decimal_comma: true }
+};
+const DET_MEAN = [0.485, 0.456, 0.406];   // ลำดับช่อง B, G, R (ภาพแบบ OpenCV)
+const DET_STD = [0.229, 0.224, 0.225];
+
+/* ================= เริ่มต้น =================
+   หน้าหลักดาวน์โหลดและตรวจ SHA-256 ของทุกไฟล์แล้ว จึงส่ง ArrayBuffer มาให้
+   (importScripts ไม่รองรับ SRI จึงโหลด onnxruntime จาก blob ที่ตรวจแล้ว) */
+async function init(msg) {
+  const b = msg.buffers;
+  importScripts(URL.createObjectURL(new Blob([b.ortJs], { type: "text/javascript" })));
+  ORT = self.ort;
+  ORT.env.wasm.wasmPaths = {
+    mjs: URL.createObjectURL(new Blob([b.ortMjs], { type: "text/javascript" })),
+    wasm: msg.wasmUrl
+  };
+  ORT.env.wasm.wasmBinary = b.ortWasm;
+  ORT.env.wasm.numThreads = 1;   // หลายเธรดต้องใช้ cross-origin isolation — ใช้หลาย worker แทน
+  ORT.env.logLevel = "error";
+
+  const opts = { executionProviders: ["wasm"], graphOptimizationLevel: "all",
+                 enableCpuMemArena: false, enableMemPattern: false };
+  for (const key of ["det", "rec", "rec2", "judge9"]) {
+    M[key] = await ORT.InferenceSession.create(new Uint8Array(b[key]), opts);
+  }
+  CHARS = ["", ...new TextDecoder().decode(b.dict).split("\n").filter(c => c), " "];
+}
+
+async function runModel(sess, data, dims) {
+  const feeds = {};
+  feeds[sess.inputNames[0]] = new ORT.Tensor("float32", data, dims);
+  const out = await sess.run(feeds);
+  const t = out[sess.outputNames[0]];
+  return { data: t.data, dims: t.dims };
+}
+
+/* ================= ภาพ (RGBA → เทา, ปรับขนาด, หมุน) ================= */
+
+// ภาพสี: {w, h, d: Uint8ClampedArray RGBA}; ภาพเทา: {w, h, g: Uint8Array}
+function toGray(img) {
+  const n = img.w * img.h, g = new Uint8Array(n), d = img.d;
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    g[i] = Math.round(0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2]);
+  }
+  return { w: img.w, h: img.h, g };
+}
+
+// ปรับขนาดภาพเทาแบบ bilinear ตาม cv2.INTER_LINEAR
+function resizeGray(src, W, H) {
+  const out = new Uint8Array(W * H), sw = src.w, sh = src.h, g = src.g;
+  const fx = sw / W, fy = sh / H;
+  const x0s = new Int32Array(W), x1s = new Int32Array(W), wx = new Float32Array(W);
+  for (let x = 0; x < W; x++) {
+    let sx = (x + 0.5) * fx - 0.5;
+    if (sx < 0) sx = 0;
+    let ix = Math.floor(sx);
+    if (ix >= sw - 1) { ix = sw - 1; sx = ix; }
+    x0s[x] = ix; x1s[x] = Math.min(ix + 1, sw - 1); wx[x] = sx - ix;
+  }
+  for (let y = 0; y < H; y++) {
+    let sy = (y + 0.5) * fy - 0.5;
+    if (sy < 0) sy = 0;
+    let iy = Math.floor(sy);
+    if (iy >= sh - 1) { iy = sh - 1; sy = iy; }
+    const wy = sy - iy, r0 = iy * sw, r1 = Math.min(iy + 1, sh - 1) * sw;
+    for (let x = 0; x < W; x++) {
+      const a = g[r0 + x0s[x]], b = g[r0 + x1s[x]], c = g[r1 + x0s[x]], d = g[r1 + x1s[x]];
+      const top = a + (b - a) * wx[x], bot = c + (d - c) * wx[x];
+      out[y * W + x] = Math.round(top + (bot - top) * wy);
+    }
+  }
+  return { w: W, h: H, g: out };
+}
+
+// ย่อขนาดแบบเฉลี่ยพื้นที่ (cv2.INTER_AREA) — ใช้กับหน้าต่าง ๙
+function resizeGrayArea(src, W, H) {
+  if (W >= src.w && H >= src.h) return resizeGray(src, W, H);
+  const sw = src.w, sh = src.h, fx = sw / W, fy = sh / H;
+  const tmp = new Float32Array(W * sh);
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < W; x++) {
+      const a = x * fx, b = a + fx;
+      let s = 0;
+      for (let k = Math.floor(a); k < Math.ceil(b); k++) {
+        const w = Math.min(b, k + 1) - Math.max(a, k);
+        s += w * src.g[y * sw + Math.min(k, sw - 1)];
+      }
+      tmp[y * W + x] = s / fx;
+    }
+  }
+  const out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const a = y * fy, b = a + fy;
+    for (let x = 0; x < W; x++) {
+      let s = 0;
+      for (let k = Math.floor(a); k < Math.ceil(b); k++) {
+        const w = Math.min(b, k + 1) - Math.max(a, k);
+        s += w * tmp[Math.min(k, sh - 1) * W + x];
+      }
+      out[y * W + x] = Math.round(s / fy);
+    }
+  }
+  return { w: W, h: H, g: out };
+}
+
+// np.rot90(img, k): k=1 ทวนเข็ม, k=-1 ตามเข็ม, k=2 กลับหัว (ภาพสี RGBA หรือภาพเทา)
+function rot90(img, k) {
+  const color = !!img.d, src = color ? img.d : img.g, ch = color ? 4 : 1;
+  const w = img.w, h = img.h;
+  const W = k === 2 ? w : h, H = k === 2 ? h : w;
+  const out = color ? new Uint8ClampedArray(W * H * 4) : new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let sx, sy;
+      if (k === 1) { sx = w - 1 - y; sy = x; }
+      else if (k === -1) { sx = y; sy = h - 1 - x; }
+      else { sx = w - 1 - x; sy = h - 1 - y; }
+      const si = (sy * w + sx) * ch, di = (y * W + x) * ch;
+      for (let c = 0; c < ch; c++) out[di + c] = src[si + c];
+    }
+  }
+  return color ? { w: W, h: H, d: out } : { w: W, h: H, g: out };
+}
+
+// หมุนแก้เอียง (cv2.getRotationMatrix2D + warpAffine) ขยายผืนภาพ เติมด้วยสีขอบหน้า
+function deskewImage(img, angle) {
+  const W = img.w, H = img.h, d = img.d;
+  const a = angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  const cx = W / 2, cy = H / 2;
+  // m = [[c, s, (1-c)cx - s cy], [-s, c, s cx + (1-c) cy]]
+  const nW = Math.round(H * Math.abs(s) + W * Math.abs(c));
+  const nH = Math.round(H * Math.abs(c) + W * Math.abs(s));
+  const m = [c, s, (1 - c) * cx - s * cy + nW / 2 - cx, -s, c, s * cx + (1 - c) * cy + nH / 2 - cy];
+  // สีขอบ: มัธยฐานของพิกเซลขอบทั้งสี่ด้าน
+  const fill = [0, 1, 2].map(ch => {
+    const v = [];
+    for (let x = 0; x < W; x++) { v.push(d[x * 4 + ch], d[((H - 1) * W + x) * 4 + ch]); }
+    for (let y = 0; y < H; y++) { v.push(d[(y * W) * 4 + ch], d[(y * W + W - 1) * 4 + ch]); }
+    v.sort((p, q) => p - q);
+    return v[v.length >> 1];
+  });
+  // ผกผันของ affine: dst → src
+  const det = m[0] * m[4] - m[1] * m[3];
+  const ia = m[4] / det, ib = -m[1] / det, id_ = -m[3] / det, ie = m[0] / det;
+  const ic = -(ia * m[2] + ib * m[5]), ifx = -(id_ * m[2] + ie * m[5]);
+  const out = new Uint8ClampedArray(nW * nH * 4);
+  for (let y = 0; y < nH; y++) {
+    for (let x = 0; x < nW; x++) {
+      const sx = ia * x + ib * y + ic, sy = id_ * x + ie * y + ifx;
+      const o = (y * nW + x) * 4;
+      const x0 = Math.floor(sx), y0 = Math.floor(sy);
+      if (x0 < 0 || y0 < 0 || x0 >= W - 1 || y0 >= H - 1) {
+        out[o] = fill[0]; out[o + 1] = fill[1]; out[o + 2] = fill[2]; out[o + 3] = 255;
+        continue;
+      }
+      const fx = sx - x0, fy = sy - y0;
+      const i00 = (y0 * W + x0) * 4, i01 = i00 + 4, i10 = i00 + W * 4, i11 = i10 + 4;
+      for (let ch = 0; ch < 3; ch++) {
+        const t = d[i00 + ch] + (d[i01 + ch] - d[i00 + ch]) * fx;
+        const b = d[i10 + ch] + (d[i11 + ch] - d[i10 + ch]) * fx;
+        out[o + ch] = t + (b - t) * fy;
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return { w: nW, h: nH, d: out };
+}
+
+/* ================= เรขาคณิต ================= */
+
+const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+const median = arr => {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b), n = s.length;
+  return n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2;
+};
+const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+
+// 4 จุด → บนซ้าย, บนขวา, ล่างขวา, ล่างซ้าย (order_points)
+function orderPoints(pts) {
+  const p = [...pts].sort((a, b) => a[0] - b[0]);
+  const left = [p[0], p[1]].sort((a, b) => a[1] - b[1]);
+  const right = [p[2], p[3]].sort((a, b) => a[1] - b[1]);
+  return [left[0], right[0], right[1], left[1]];
+}
+
+function convexHull(points) {
+  const pts = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  upper.pop(); lower.pop();
+  return lower.concat(upper);
+}
+
+// สี่เหลี่ยมพื้นที่น้อยสุดที่ครอบจุด (cv2.minAreaRect) → { box: 4 มุม, w, h }
+function minAreaRect(points) {
+  const hull = convexHull(points);
+  if (hull.length === 1) {
+    const [x, y] = hull[0];
+    return { box: [[x, y], [x, y], [x, y], [x, y]], w: 0, h: 0 };
+  }
+  let best = null;
+  for (let i = 0; i < hull.length; i++) {
+    const p = hull[i], q = hull[(i + 1) % hull.length];
+    const len = dist(p, q);
+    if (!len) continue;
+    const ux = (q[0] - p[0]) / len, uy = (q[1] - p[1]) / len;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const r of hull) {
+      const u = r[0] * ux + r[1] * uy, v = -r[0] * uy + r[1] * ux;
+      if (u < minU) minU = u; if (u > maxU) maxU = u;
+      if (v < minV) minV = v; if (v > maxV) maxV = v;
+    }
+    const area = (maxU - minU) * (maxV - minV);
+    if (!best || area < best.area) best = { area, ux, uy, minU, maxU, minV, maxV };
+  }
+  const { ux, uy, minU, maxU, minV, maxV } = best;
+  const pt = (u, v) => [u * ux - v * uy, u * uy + v * ux];
+  return {
+    box: [pt(minU, minV), pt(maxU, minV), pt(maxU, maxV), pt(minU, maxV)],
+    w: maxU - minU, h: maxV - minV, ux, uy, minU, maxU, minV, maxV
+  };
+}
+
+function pointInQuad(x, y, q) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) % 4];
+    const c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    const tol = 0.5 * Math.hypot(b[0] - a[0], b[1] - a[1]);  // นับพิกเซลบนขอบด้วย (เหมือน fillPoly)
+    if (c > tol) { if (sign < 0) return false; sign = sign || 1; }
+    else if (c < -tol) { if (sign > 0) return false; sign = sign || -1; }
+  }
+  return true;
+}
+
+function boxScore(prob, pw, ph, box) {
+  const xs = box.map(p => p[0]), ys = box.map(p => p[1]);
+  const x0 = Math.max(0, Math.min(pw - 1, Math.floor(Math.min(...xs))));
+  const x1 = Math.max(0, Math.min(pw - 1, Math.ceil(Math.max(...xs))));
+  const y0 = Math.max(0, Math.min(ph - 1, Math.floor(Math.min(...ys))));
+  const y1 = Math.max(0, Math.min(ph - 1, Math.ceil(Math.max(...ys))));
+  const q = box.map(p => [Math.trunc(p[0]), Math.trunc(p[1])]);
+  let s = 0, n = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (pointInQuad(x, y, q)) { s += prob[y * pw + x]; n++; }
+    }
+  }
+  return n ? s / n : 0;
+}
+
+/* ================= ตรวจจับบรรทัด (DB) ================= */
+
+async function detectAt(img, limit) {
+  const c = CFG.det, H0 = img.h, W0 = img.w;
+  const pad = Math.max(8, Math.trunc(0.05 * Math.min(H0, W0)));
+  const h = H0 + 2 * pad, w = W0 + 2 * pad;
+  const s = limit ? Math.min(limit / Math.max(h, w), 4) : 1;
+  const rh = Math.max(32, Math.round(h * s / 32) * 32), rw = Math.max(32, Math.round(w * s / 32) * 32);
+
+  // ปรับขนาด (bilinear แบบ cv2) จากภาพที่เติมขอบขาว แล้ว normalize เป็น BGR
+  const x = new Float32Array(3 * rh * rw), plane = rh * rw, d = img.d;
+  const fx = w / rw, fy = h / rh;
+  const px = (X, Y, ch) => {   // ช่อง ch ของ BGR (0=B) ที่พิกัดภาพเติมขอบ
+    const ox = X - pad, oy = Y - pad;
+    if (ox < 0 || oy < 0 || ox >= W0 || oy >= H0) return 255;
+    return d[(oy * W0 + ox) * 4 + (2 - ch)];
+  };
+  for (let yy = 0; yy < rh; yy++) {
+    let sy = (yy + 0.5) * fy - 0.5; if (sy < 0) sy = 0;
+    let iy = Math.floor(sy); if (iy >= h - 1) { iy = h - 1; sy = iy; }
+    const wy = sy - iy, iy1 = Math.min(iy + 1, h - 1);
+    for (let xx = 0; xx < rw; xx++) {
+      let sx = (xx + 0.5) * fx - 0.5; if (sx < 0) sx = 0;
+      let ix = Math.floor(sx); if (ix >= w - 1) { ix = w - 1; sx = ix; }
+      const wx = sx - ix, ix1 = Math.min(ix + 1, w - 1);
+      for (let ch = 0; ch < 3; ch++) {
+        const t = px(ix, iy, ch) + (px(ix1, iy, ch) - px(ix, iy, ch)) * wx;
+        const b = px(ix, iy1, ch) + (px(ix1, iy1, ch) - px(ix, iy1, ch)) * wx;
+        const v = Math.round(t + (b - t) * wy) / 255;
+        x[ch * plane + yy * rw + xx] = (v - DET_MEAN[ch]) / DET_STD[ch];
+      }
+    }
+  }
+  const out = await runModel(M.det, x, [1, 3, rh, rw]);
+  const ph = out.dims[2], pw = out.dims[3], prob = out.data;
+
+  // ส่วนที่ติดกัน (8 ทิศ) ของแผนที่ความน่าจะเป็นที่เกิน thresh = ขอบเขตบรรทัด
+  const n = pw * ph, label = new Int32Array(n);
+  const stack = new Int32Array(n);
+  const sx = w / pw, sy = h / ph;
+  const boxes = [];
+  let nextLabel = 0;
+  for (let start = 0; start < n; start++) {
+    if (label[start] || prob[start] <= c.thresh) continue;
+    nextLabel++;
+    if (nextLabel > c.max_candidates) break;
+    // flood fill เก็บจุดซ้ายสุด/ขวาสุดของแต่ละแถว (พอสำหรับ convex hull)
+    const rowMin = new Map(), rowMax = new Map();
+    let top = 0;
+    stack[top++] = start; label[start] = nextLabel;
+    while (top) {
+      const p = stack[--top], py = (p / pw) | 0, pxx = p - py * pw;
+      if (!rowMin.has(py) || pxx < rowMin.get(py)) rowMin.set(py, pxx);
+      if (!rowMax.has(py) || pxx > rowMax.get(py)) rowMax.set(py, pxx);
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = py + dy;
+        if (ny < 0 || ny >= ph) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = pxx + dx;
+          if ((!dx && !dy) || nx < 0 || nx >= pw) continue;
+          const q = ny * pw + nx;
+          if (!label[q] && prob[q] > c.thresh) { label[q] = nextLabel; stack[top++] = q; }
+        }
+      }
+    }
+    const pts = [];
+    for (const [yv, xv] of rowMin) { pts.push([xv, yv]); pts.push([rowMax.get(yv), yv]); }
+    const r = minAreaRect(pts);
+    let box = orderPoints(r.box);
+    const side = Math.min(r.w, r.h);
+    if (side < c.min_size || boxScore(prob, pw, ph, box) < c.box_thresh) continue;
+    // unclip: ระยะขยาย = พื้นที่ × ratio / เส้นรอบรูป; สี่เหลี่ยมที่ขยายแบบมุมโค้ง
+    // มี minAreaRect = สี่เหลี่ยมเดิมที่ขยายทุกด้านเท่ากัน
+    const area = r.w * r.h, length = 2 * (r.w + r.h);
+    if (!length) continue;
+    const off = area * c.unclip / length;
+    const { ux, uy } = r;
+    const pt = (u, v) => [u * ux - v * uy, u * uy + v * ux];
+    const big = [pt(r.minU - off, r.minV - off), pt(r.maxU + off, r.minV - off),
+                 pt(r.maxU + off, r.maxV + off), pt(r.minU - off, r.maxV + off)];
+    const side2 = Math.min(r.w, r.h) + 2 * off;
+    if (side2 < c.min_size + 2) continue;
+    box = orderPoints(big).map(([bx, by]) => [
+      Math.min(W0 - 1, Math.max(0, bx * sx - pad)),
+      Math.min(H0 - 1, Math.max(0, by * sy - pad))
+    ]);
+    const bxs = box.map(p => p[0]), bys = box.map(p => p[1]);
+    if (Math.max(...bxs) - Math.min(...bxs) >= 2 && Math.max(...bys) - Math.min(...bys) >= 2) boxes.push(box);
+  }
+  return boxes;
+}
+
+function detect(img) { return detectAt(img, CFG.det.limit); }
+
+/* ================= ตัดบรรทัด ================= */
+
+// การแปลงมุมมองจาก 4 จุด src → 4 จุด dst (getPerspectiveTransform)
+function perspective(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = src[i], [u, v] = dst[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  // Gaussian elimination
+  for (let i = 0; i < 8; i++) {
+    let p = i;
+    for (let r = i + 1; r < 8; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
+    [A[i], A[p]] = [A[p], A[i]]; [b[i], b[p]] = [b[p], b[i]];
+    for (let r = 0; r < 8; r++) {
+      if (r === i || !A[i][i]) continue;
+      const f = A[r][i] / A[i][i];
+      for (let k = i; k < 8; k++) A[r][k] -= f * A[i][k];
+      b[r] -= f * b[i];
+    }
+  }
+  const h = b.map((v, i) => v / A[i][i]);
+  return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+}
+
+// ตัดบรรทัดตามกรอบเอียงให้ตรงเป็นภาพเทา; turn=1 หมุนบรรทัดแนวตั้ง (crop_line)
+function cropLine(gray, box, turn = 1) {
+  let w = Math.trunc(Math.max(dist(box[0], box[1]), dist(box[2], box[3])));
+  let h = Math.trunc(Math.max(dist(box[0], box[3]), dist(box[1], box[2])));
+  w = Math.max(w, 1); h = Math.max(h, 1);
+  const m = perspective([[0, 0], [w, 0], [w, h], [0, h]], box);  // dst → src
+  const out = new Uint8Array(w * h), sw = gray.w, sh = gray.h, g = gray.g;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const z = m[6] * x + m[7] * y + m[8];
+      let sxx = (m[0] * x + m[1] * y + m[2]) / z, syy = (m[3] * x + m[4] * y + m[5]) / z;
+      sxx = Math.min(sw - 1, Math.max(0, sxx)); syy = Math.min(sh - 1, Math.max(0, syy));
+      const x0 = Math.floor(sxx), y0 = Math.floor(syy);
+      const x1 = Math.min(x0 + 1, sw - 1), y1 = Math.min(y0 + 1, sh - 1);
+      const fx = sxx - x0, fy = syy - y0;
+      const t = g[y0 * sw + x0] + (g[y0 * sw + x1] - g[y0 * sw + x0]) * fx;
+      const bb = g[y1 * sw + x0] + (g[y1 * sw + x1] - g[y1 * sw + x0]) * fx;
+      out[y * w + x] = Math.round(t + (bb - t) * fy);
+    }
+  }
+  let res = { w, h, g: out };
+  if (turn && h / w >= 1.5) res = rot90(res, turn);
+  return res;
+}
+
+// "flatten": ลบพื้นหลังของแต่ละคอลัมน์ (จากขอบบน/ล่างของบรรทัด) ได้ตัวอักษรเข้มบนพื้นขาว
+function flatten(img) {
+  const { w, h, g } = img;
+  const k = Math.max(2, Math.trunc(h / 6));
+  const bg = new Uint8Array(w);
+  const col = new Array(2 * k);
+  for (let x = 0; x < w; x++) {
+    for (let i = 0; i < k; i++) { col[i] = g[i * w + x]; col[k + i] = g[(h - k + i) * w + x]; }
+    col.sort((a, b) => a - b);
+    bg[x] = Math.trunc((col[k - 1] + col[k]) / 2);
+  }
+  // median filter 1 มิติ หน้าต่าง win (ขอบแบบ replicate) ด้วยฮิสโตแกรมเลื่อน
+  const win = Math.max(3, Math.min(h | 1, 255)), r = win >> 1;
+  const hist = new Int32Array(256);
+  const at = i => bg[Math.min(w - 1, Math.max(0, i))];
+  for (let i = -r; i <= r; i++) hist[at(i)]++;
+  const sm = new Float32Array(w);
+  const half = (win >> 1) + 1;
+  for (let x = 0; x < w; x++) {
+    let acc = 0, v = 0;
+    for (; v < 256; v++) { acc += hist[v]; if (acc >= half) break; }
+    sm[x] = v;
+    hist[at(x - r)]--; hist[at(x + r + 1)]++;
+  }
+  const dif = new Float32Array(w * h), cnt = new Int32Array(256);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dv = Math.abs(g[y * w + x] - sm[x]);
+      dif[y * w + x] = dv;
+      cnt[Math.min(255, Math.trunc(dv))]++;
+    }
+  }
+  const total = w * h, target = 0.98 * total;
+  let acc = 0, hi = 0;
+  for (; hi < 256; hi++) { acc += cnt[hi]; if (acc >= target) break; }
+  hi = Math.max(hi, 24);
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < total; i++) out[i] = Math.trunc(255 - Math.min(255, Math.max(0, dif[i] * (255 / hi))));
+  return { w, h, g: out };
+}
+
+// แยกบรรทัดที่ช่องว่างกว้าง ≥ ratio × ความสูง (split_one)
+function splitOne(gray, b, ratio) {
+  if (!ratio) return [b];
+  const c = cropLine(gray, b, 0);
+  const { w, h } = c;
+  if (w < 4 * h || h < 4) return [b];
+  const f = flatten(c);
+  const ink = new Uint8Array(w);
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) if (f.g[y * w + x] < 128) { ink[x] = 1; break; }
+  }
+  const segs = [];
+  let start = null, blank = 0;
+  for (let x = 0; x < w; x++) {
+    if (ink[x]) {
+      if (start === null) start = x;
+      else if (blank >= ratio * h) { segs.push([start, x - blank]); start = x; }
+      blank = 0;
+    } else if (start !== null) blank++;
+  }
+  if (start !== null) segs.push([start, w - blank]);
+  if (!segs.length || (segs.length === 1 && segs[0][0] < ratio * h && w - segs[0][1] < ratio * h)) return [b];
+  const top = [b[1][0] - b[0][0], b[1][1] - b[0][1]], bot = [b[2][0] - b[3][0], b[2][1] - b[3][1]];
+  const pad = 0.15 * h;
+  return segs.map(([x0, x1]) => {
+    const t0 = Math.max(0, (x0 - pad) / w), t1 = Math.min(1, (x1 + pad) / w);
+    return [
+      [b[0][0] + t0 * top[0], b[0][1] + t0 * top[1]], [b[0][0] + t1 * top[0], b[0][1] + t1 * top[1]],
+      [b[3][0] + t1 * bot[0], b[3][1] + t1 * bot[1]], [b[3][0] + t0 * bot[0], b[3][1] + t0 * bot[1]]
+    ];
+  });
+}
+
+/* ================= รู้จำ (CTC) ================= */
+
+async function recognizeDetail(crops, model = M.rec) {
+  const c = CFG.rec, H = c.height;
+  const prepped = crops.map(cr => {
+    const rw = Math.max(1, Math.ceil(H * cr.w / Math.max(cr.h, 1)));
+    return flatten(resizeGray(cr, rw, H));
+  });
+  const ratios = prepped.map(p => p.w / Math.max(p.h, 1));
+  const out = new Array(crops.length).fill(null).map(() => ["", 0, []]);
+  const order = [...ratios.keys()].sort((a, b) => ratios[a] - ratios[b]);
+  for (let s = 0; s < order.length; s += c.batch) {
+    const idx = order.slice(s, s + c.batch);
+    const W = Math.min(c.max_w, Math.max(16, Math.ceil(H * Math.max(...idx.map(i => ratios[i])))));
+    const batch = new Float32Array(idx.length * 3 * H * W);   // 0 = เทากลางหลัง normalize
+    const widths = [];
+    idx.forEach((i, n) => {
+      const rw = Math.min(W, Math.max(1, Math.ceil(H * ratios[i])));
+      widths.push(rw);
+      const im = rw === prepped[i].w ? prepped[i] : resizeGray(prepped[i], rw, H);
+      for (let ch = 0; ch < 3; ch++) {
+        const base = ((n * 3 + ch) * H) * W;
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < rw; x++) batch[base + y * W + x] = (im.g[y * rw + x] / 255 - 0.5) / 0.5;
+        }
+      }
+    });
+    const res = await runModel(model, batch, [idx.length, 3, H, W]);
+    const T = res.dims[1], C = res.dims[2];
+    idx.forEach((i, n) => { out[i] = ctcDetail(res.data, n * T * C, T, C, W / T, widths[n]); });
+  }
+  return out;
+}
+
+function ctcDetail(p, off, T, C, stride, width) {
+  const ids = new Int32Array(T), conf = new Float32Array(T);
+  for (let t = 0; t < T; t++) {
+    let best = 0, bv = -Infinity;
+    const o = off + t * C;
+    for (let k = 0; k < C; k++) if (p[o + k] > bv) { bv = p[o + k]; best = k; }
+    ids[t] = best; conf[t] = bv;
+  }
+  const chars = [], probs = [];
+  let t = 0;
+  while (t < T) {
+    let end = t + 1;
+    while (end < T && ids[end] === ids[t]) end++;
+    if (ids[t] !== 0) {
+      const ch = ids[t] < CHARS.length ? CHARS[ids[t]] : "";
+      chars.push([ch, Math.min(1, t * stride / width), Math.min(1, end * stride / width), conf[t]]);
+      probs.push(conf[t]);
+    }
+    t = end;
+  }
+  return [chars.map(x => x[0]).join(""), probs.length ? mean(probs) : 0, chars];
+}
+
+async function recognize(crops) {
+  return (await recognizeDetail(crops)).map(r => [r[0], r[1]]);
+}
+
+/* ================= ข้อความไทย (thai_norm.canonical + fix_scripts) ================= */
+
+const PUA = {
+  0xF700: 0x0E10, 0xF701: 0x0E34, 0xF702: 0x0E35, 0xF703: 0x0E36, 0xF704: 0x0E37,
+  0xF705: 0x0E48, 0xF706: 0x0E49, 0xF707: 0x0E4A, 0xF708: 0x0E4B, 0xF709: 0x0E4C,
+  0xF70A: 0x0E48, 0xF70B: 0x0E49, 0xF70C: 0x0E4A, 0xF70D: 0x0E4B, 0xF70E: 0x0E4C,
+  0xF70F: 0x0E0D, 0xF710: 0x0E31, 0xF711: 0x0E4D, 0xF712: 0x0E47, 0xF713: 0x0E48,
+  0xF714: 0x0E49, 0xF715: 0x0E4A, 0xF716: 0x0E4B, 0xF717: 0x0E4C, 0xF718: 0x0E38,
+  0xF719: 0x0E39, 0xF71A: 0x0E3A
+};
+const VOWEL_MARKS = "ัิีึืฺุู็", TONE_MARKS = "่้๊๋์๎", NIKHAHIT = "ํ";
+const MARK_RUN = new RegExp("[" + VOWEL_MARKS + TONE_MARKS + NIKHAHIT + "]{2,}", "g");
+const SARA_AM = /([่-๋]?)ํ([่-๋]?)า/g;
+
+function canonical(text) {
+  let t = "";
+  for (const ch of text || "") {
+    const cp = ch.codePointAt(0);
+    if ("​‌‍⁠­﻿".includes(ch)) continue;
+    t += cp === 0xA0 ? " " : PUA[cp] ? String.fromCodePoint(PUA[cp]) : ch;
+  }
+  t = t.normalize("NFC");
+  t = t.replace(MARK_RUN, run => {
+    const rank = c => VOWEL_MARKS.includes(c) ? 0 : TONE_MARKS.includes(c) ? 1 : 2;
+    const out = [];
+    for (const c of [...run].sort((a, b) => rank(a) - rank(b))) if (out[out.length - 1] !== c) out.push(c);
+    return out.join("");
+  });
+  t = t.replace(SARA_AM, (_, a, b) => a + b + "ำ");
+  t = t.split("เเ").join("แ").split("ำำ").join("ำ");
+  t = t.replace(/\r\n?/g, "\n");
+  return t.split("\n").map(l => l.replace(/[ \t\f\v]+/g, " ").trim()).join("\n").trim();
+}
+
+const LONE_W = /(?<![A-Za-z])[Ww](?=\.?[ก-ฮเ-ไ])/g;
+const ZERO_IN_THAI = /(?<=[๐-๙])[Oo0]|[Oo0](?=[๐-๙])/g;
+const fixScripts = t => t.replace(LONE_W, "พ").replace(ZERO_IN_THAI, "๐");
+const DECIMAL_COMMA = /(?<![\d.,])(\d{1,3}(?:,\d{3})*),(\d{2})(?![\d.,])/g;
+
+const DIGITS = new Set("0123456789๐๑๒๓๔๕๖๗๘๙");
+const LATIN = new Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+const MARKS_SET = new Set("ัิีึืฺุู็่้๊๋์ํ๎");
+const LEADING = new Set("เแโใไ");
+const isThai = ch => ch >= "฀" && ch <= "๿";
+const isCons = ch => ch >= "ก" && ch <= "ฮ";
+
+function invalidShare(text) {
+  let thai = 0, bad = 0;
+  const s = [...text];
+  s.forEach((ch, i) => {
+    if (!isThai(ch)) return;
+    thai++;
+    const prev = i ? s[i - 1] : " ";
+    if (MARKS_SET.has(ch) && !(isCons(prev) || (MARKS_SET.has(prev) && i >= 2 && isCons(s[i - 2])))) bad++;
+    else if (LEADING.has(ch) && !(i + 1 < s.length && isCons(s[i + 1]))) bad++;
+  });
+  return thai ? bad / thai : 0;
+}
+
+function mixed(text) {
+  let n = 0;
+  for (const tok of text.split(/\s+/)) {
+    if ([...tok].some(ch => ch >= "ก" && ch <= "๎")) {
+      for (const ch of tok) if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) n++;
+    }
+  }
+  return n;
+}
+
+function dropReason(text, conf, hratio) {
+  const rc = CFG.rec;
+  if (!text) return "empty";
+  if (conf < rc.drop_below) return "low_confidence";
+  const bare = text.replace(/ /g, "");
+  let short = rc.min_chars;
+  const inCls = ch => DIGITS.has(ch) || (rc.min_chars_latin && LATIN.has(ch));
+  if (rc.min_chars_digits != null && bare && [...bare].every(inCls) &&
+      (rc.min_chars_digits_height <= 0 || (hratio != null && hratio >= rc.min_chars_digits_height))) {
+    short = rc.min_chars_digits;
+  }
+  if ([...bare].length < short) return "too_short";
+  if (conf < rc.junk_below && invalidShare(text) > rc.junk_invalid) return "invalid_thai";
+  return null;
+}
+
+/* ================= เลย์เอาต์ ================= */
+
+function lineHeight(boxes) {
+  const hs = boxes.map(b => Math.max(dist(b[0], b[3]), 1));
+  const lines = hs.filter((h, i) => dist(boxes[i][0], boxes[i][1]) >= 2 * h);
+  return hs.length ? median(lines.length >= 3 ? lines : hs) : 1;
+}
+
+function pageSkew(boxes) {
+  const angles = [];
+  for (const b of boxes) {
+    const dx = b[1][0] - b[0][0], dy = b[1][1] - b[0][1];
+    if (Math.hypot(dx, dy) >= 3 * Math.max(dist(b[0], b[3]), 1)) angles.push(Math.atan2(dy, dx) * 180 / Math.PI);
+  }
+  return angles.length ? median(angles) : 0;
+}
+
+function vertical(box, ratio) {
+  const w = dist(box[0], box[1]), h = dist(box[0], box[3]);
+  return h >= ratio * Math.max(w, 1) ? 1 : w >= ratio * Math.max(h, 1) ? -1 : 0;
+}
+
+function fragments(boxes, rec) {
+  if (boxes.length < 3) return new Set();
+  const hs = boxes.map(b => dist(b[0], b[3]));
+  const hmed = lineHeight(boxes);
+  const out = new Set();
+  const ext = b => [Math.min(...b.map(p => p[0])), Math.max(...b.map(p => p[0])),
+                    Math.min(...b.map(p => p[1])), Math.max(...b.map(p => p[1]))];
+  boxes.forEach((b, i) => {
+    if (hs[i] >= 0.35 * hmed || (rec[i] ? rec[i][0] : "").replace(/ /g, "").length > 3) return;
+    const [x0, x1, y0, y1] = ext(b);
+    for (let j = 0; j < boxes.length; j++) {
+      if (j === i || hs[j] < 0.6 * hmed) continue;
+      const [cx0, cx1, cy0, cy1] = ext(boxes[j]);
+      if (cx0 <= x1 && x0 <= cx1 && Math.min(Math.abs(y0 - cy1), Math.abs(cy0 - y1)) <= 0.5 * hmed) {
+        out.add(i);
+        break;
+      }
+    }
+  });
+  return out;
+}
+
+function gaps(iv, minGap) {
+  iv = [...iv].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [];
+  let reach = iv[0][1];
+  for (const [lo, hi] of iv.slice(1)) {
+    if (lo - reach >= minGap) out.push([reach, lo]);
+    reach = Math.max(reach, hi);
+  }
+  return out;
+}
+
+const ENUM = /^\s*\(?([0-9๐-๙]{1,4})\s*[.)]/;
+function enumOf(text) {
+  const m = ENUM.exec(text);
+  return m ? Number(m[1].replace(/[๐-๙]/g, d => String(d.charCodeAt(0) - 0x0E50))) : null;
+}
+
+function numberedAcross(lcol, rcol, ext, hmed, texts) {
+  if (!texts) return false;
+  let pairs = 0;
+  for (const i of lcol) {
+    const a = enumOf(texts[i]);
+    if (a === null) continue;
+    const cy = (ext[i][2] + ext[i][3]) / 2;
+    if (rcol.some(j => enumOf(texts[j]) === a + 1 && Math.abs((ext[j][2] + ext[j][3]) / 2 - cy) <= 0.5 * hmed)) pairs++;
+  }
+  return pairs >= 0.5 * Math.min(lcol.length, rcol.length);
+}
+
+function startRep(lines) {
+  const st = lines.filter(x => x.trim()).map(x => x.trim().replace(/[0-9๐-๙]+/g, "D").slice(0, 3));
+  if (!st.length) return 0;
+  const counts = {};
+  for (const x of st) counts[x] = (counts[x] || 0) + 1;
+  const top = Object.values(counts).sort((a, b) => b - a).slice(0, 2);
+  return (top[0] + (top[1] || 0)) / st.length;
+}
+
+function listPair(lcol, rcol, ext, hmed, texts, rules) {
+  if (!rules || !(rules.list_rep || rules.list_facing || rules.list_enum) || !lcol.length || !rcol.length) return false;
+  if (rules.list_rep && texts) {
+    if (mean([lcol, rcol].map(col => startRep(col.map(i => texts[i])))) >= rules.list_rep) return true;
+  }
+  const [small, other] = lcol.length <= rcol.length ? [lcol, rcol] : [rcol, lcol];
+  const cy = other.map(j => (ext[j][2] + ext[j][3]) / 2);
+  const face = mean(small.map(i => cy.some(c => Math.abs((ext[i][2] + ext[i][3]) / 2 - c) <= 0.5 * hmed) ? 1 : 0));
+  const wide = Math.max(...[lcol, rcol].map(col => median(col.map(i => ext[i][1] - ext[i][0])))) / hmed;
+  if (rules.list_facing && face >= rules.list_facing && wide < (rules.list_max_w || 10)) return true;
+  if (rules.list_enum && texts && face >= 0.6) return mean(lcol.map(i => enumOf(texts[i]) !== null ? 1 : 0)) >= rules.list_enum;
+  return false;
+}
+
+function prose(col, ext, hmed, texts) {
+  if (col.length < 12) return false;
+  const widths = col.map(i => ext[i][1] - ext[i][0]);
+  const span = Math.max(...col.map(i => ext[i][1])) - Math.min(...col.map(i => ext[i][0]));
+  if (median(widths) < 7 * hmed || mean(widths.map(w => w >= 0.75 * span ? 1 : 0)) < 0.35) return false;
+  if (texts) {
+    const chars = col.flatMap(i => [...texts[i]].filter(c => !/\s/.test(c)));
+    if (chars.length && chars.filter(c => DIGITS.has(c)).length > 0.3 * chars.length) return false;
+    if (new Set(col.map(i => texts[i].trim())).size < 0.8 * col.length) return false;
+  }
+  return true;
+}
+
+function nextTo(side, ext, hmed, gutterOnRight) {
+  if (!side.length) return side;
+  const g = gaps(side.map(i => [ext[i][0], ext[i][1]]), 0.8 * hmed);
+  if (!g.length) return side;
+  return gutterOnRight
+    ? side.filter(i => ext[i][0] >= g[g.length - 1][1])
+    : side.filter(i => ext[i][1] <= g[0][0]);
+}
+
+function blocksOf(idx, ext, hmed, texts, depth, rules) {
+  if (idx.length < 6 || depth > 12) return [idx];
+  const cuts = [];
+  for (const [g0, g1] of gaps(idx.map(i => [ext[i][0], ext[i][1]]), 0.8 * hmed)) {
+    const left = idx.filter(i => ext[i][1] <= g0), right = idx.filter(i => ext[i][0] >= g1);
+    const lcol = nextTo(left, ext, hmed, true), rcol = nextTo(right, ext, hmed, false);
+    if (prose(lcol, ext, hmed, texts) && prose(rcol, ext, hmed, texts) &&
+        !numberedAcross(lcol, rcol, ext, hmed, texts) && !listPair(lcol, rcol, ext, hmed, texts, rules)) {
+      cuts.push([g1 - g0, left, right]);
+    }
+  }
+  if (cuts.length) {
+    const [, left, right] = cuts.reduce((a, b) => (b[0] > a[0] ? b : a));
+    return blocksOf(left, ext, hmed, texts, depth + 1, rules).concat(blocksOf(right, ext, hmed, texts, depth + 1, rules));
+  }
+  const hg = gaps(idx.map(i => [ext[i][2], ext[i][3]]), 0.8 * hmed);
+  if (!hg.length) return bandedColumns(idx, ext, hmed, texts, depth, rules) || [idx];
+  const [g0, g1] = hg.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
+  const top = idx.filter(i => ext[i][3] <= g0), bottom = idx.filter(i => ext[i][2] >= g1);
+  return blocksOf(top, ext, hmed, texts, depth + 1, rules).concat(blocksOf(bottom, ext, hmed, texts, depth + 1, rules));
+}
+
+function bandedColumns(idx, ext, hmed, texts, depth, rules) {
+  const x0 = Math.min(...idx.map(i => ext[i][0])), x1 = Math.max(...idx.map(i => ext[i][1]));
+  const wide = idx.filter(i => ext[i][1] - ext[i][0] >= 0.55 * (x1 - x0));
+  if (wide.length > 0.15 * idx.length) return null;
+  const wideSet = new Set(wide);
+  const rest = idx.filter(i => !wideSet.has(i));
+  if (rest.length < 24) return null;
+  const lo = Math.trunc(x0 + 0.15 * (x1 - x0)), n = Math.trunc(0.7 * (x1 - x0)) + 1;
+  const cover = new Int32Array(n);
+  for (const i of rest) {
+    const a = Math.max(0, Math.trunc(ext[i][0]) - lo), b = Math.min(n, Math.ceil(ext[i][1]) - lo);
+    for (let k = a; k < b; k++) cover[k]++;
+  }
+  const lim = Math.max(1, Math.trunc(0.03 * rest.length));
+  const runs = [];
+  let s = null;
+  for (let x = 0; x <= n; x++) {
+    const f = x < n && cover[x] <= lim;
+    if (f && s === null) s = x;
+    else if (!f && s !== null) { if (x - s >= 0.4 * hmed) runs.push([lo + s, lo + x]); s = null; }
+  }
+  let best = null;
+  runs.forEach(([g0, g1], k) => {
+    const left = rest.filter(i => ext[i][1] <= g0), right = rest.filter(i => ext[i][0] >= g1);
+    const lcol = left.filter(i => k === 0 || ext[i][0] >= runs[k - 1][1]);
+    const rcol = right.filter(i => k === runs.length - 1 || ext[i][1] <= runs[k + 1][0]);
+    if (prose(lcol, ext, hmed, texts) && prose(rcol, ext, hmed, texts) &&
+        !numberedAcross(lcol, rcol, ext, hmed, texts) && !listPair(lcol, rcol, ext, hmed, texts, rules) &&
+        (best === null || g1 - g0 > best[0])) best = [g1 - g0, g0, g1];
+  });
+  if (!best) return null;
+  const [, g0, g1] = best;
+  const mid = rest.filter(i => ext[i][0] < g0 && ext[i][1] > g1);
+  const midSet = new Set(mid);
+  const cy = i => (ext[i][2] + ext[i][3]) / 2, cx = i => (ext[i][0] + ext[i][1]) / 2;
+  const seps = [...wide, ...mid].sort((a, b) => cy(a) - cy(b));
+  const out = [];
+  for (let b = 0; b <= seps.length; b++) {
+    const blo = b ? cy(seps[b - 1]) : -Infinity, bhi = b < seps.length ? cy(seps[b]) : Infinity;
+    const band = rest.filter(i => !midSet.has(i) && blo < cy(i) && cy(i) <= bhi);
+    for (const side of [band.filter(i => cx(i) < (g0 + g1) / 2), band.filter(i => cx(i) >= (g0 + g1) / 2)]) {
+      if (side.length) out.push(...blocksOf(side, ext, hmed, texts, depth + 1, rules));
+    }
+    if (b < seps.length) out.push([seps[b]]);
+  }
+  return out;
+}
+
+// แถวบนลงล่าง ซ้ายไปขวา อ่านทีละบล็อก (คอลัมน์) → [{ rows: [[i...]], block }]
+function readingOrder(boxes, angle, texts, rules) {
+  if (!boxes.length) return [];
+  const a = -(angle == null ? pageSkew(boxes) : angle) * Math.PI / 180;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const pts = boxes.map(b => b.map(([x, y]) => [x * ca - y * sa, x * sa + y * ca]));
+  const extOf = p => [Math.min(...p.map(q => q[0])), Math.max(...p.map(q => q[0])),
+                      Math.min(...p.map(q => q[1])), Math.max(...p.map(q => q[1]))];
+  const ext = pts.map(extOf);
+  const hmed = lineHeight(boxes);
+  const idx = boxes.map((_, i) => i);
+  let blocks = blocksOf(idx, ext, hmed, texts, 0, rules);
+  if (a) {
+    const alt = blocksOf(idx, boxes.map(extOf), hmed, texts, 0, rules);
+    if (alt.length > blocks.length) blocks = alt;
+  }
+  const cy = ext.map(e => (e[2] + e[3]) / 2), rx = ext.map(e => (e[0] + e[1]) / 2);
+  const hs = boxes.map(b => Math.max(dist(b[0], b[3]), 1));
+  const tol = 0.5 * hmed;
+  const rows = [];
+  blocks.forEach((blk, bi) => {
+    let full = blk.filter(i => hs[i] >= 0.6 * hmed);
+    if (!full.length) full = [...blk];
+    const fullSet = new Set(full);
+    const small = blk.filter(i => !fullSet.has(i));
+    const brows = [];
+    for (const i of [...full].sort((p, q) => cy[p] - cy[q])) {
+      if (brows.length && Math.abs(cy[i] - mean(brows[brows.length - 1].map(j => cy[j]))) <= tol) brows[brows.length - 1].push(i);
+      else brows.push([i]);
+    }
+    const centre = brows.map(r => mean(r.map(j => cy[j])));
+    for (const i of small) {
+      const d = centre.map(c => Math.abs(cy[i] - c));
+      const mn = d.length ? Math.min(...d) : Infinity;
+      if (d.length && mn <= tol + 0.5 * hs[i]) brows[d.indexOf(mn)].push(i);
+      else { brows.push([i]); centre.push(cy[i]); }
+    }
+    const order = brows.map((_, r) => r).sort((p, q) => centre[p] - centre[q]);
+    for (const r of order) rows.push({ items: [...brows[r]].sort((p, q) => rx[p] - rx[q]), block: bi });
+  });
+  return { rows, ext };
+}
+
+/* ================= หน้า ================= */
+
+async function readBoxes(gray, boxes) {
+  const raw = boxes.map(b => cropLine(gray, b, 0));
+  const tall = raw.map((c, n) => (c.h >= 1.5 * c.w ? n : -1)).filter(n => n >= 0);
+  const extra = [];
+  for (const k of [1, -1]) for (const n of tall) extra.push(rot90(raw[n], k));
+  const res = await recognizeDetail(raw.concat(extra));
+  const out = res.slice(0, raw.length);
+  tall.forEach((n, j) => {
+    for (const alt of [res[raw.length + j], res[raw.length + tall.length + j]]) {
+      if (alt[1] > out[n][1]) out[n] = [alt[0], alt[1], null];
+    }
+  });
+  if (M.rec2) {
+    const sus = out.map((r, n) => (r[2] !== null && mixed(r[0]) >= CFG.rec2.min_mixed ? n : -1)).filter(n => n >= 0);
+    if (sus.length) {
+      const alts = await recognizeDetail(sus.map(n => raw[n]), M.rec2);
+      sus.forEach((n, k) => { if (mixed(alts[k][0]) < mixed(out[n][0])) out[n] = alts[k]; });
+    }
+  }
+  return out;
+}
+
+async function pageOf(gray, boxes) {
+  const groups = boxes.map(b => splitOne(gray, b, CFG.det.split_gap));
+  const changed = boxes.map((b, i) => groups[i].length > 1 || groups[i][0] !== b);
+  const pieces = groups.flat();
+  const whole = boxes.filter((_, i) => changed[i]);
+  const res = await readBoxes(gray, pieces.concat(whole));
+  const final = [], out = [];
+  let k = 0, e = pieces.length;
+  boxes.forEach((b, bi) => {
+    const g = groups[bi];
+    const r = res.slice(k, k + g.length);
+    k += g.length;
+    if (changed[bi]) {
+      const alt = res[e++];
+      const nPieces = r.reduce((s, x) => s + x[0].replace(/ /g, "").length, 0);
+      if (Math.min(...r.map(x => x[1])) < CFG.rec.drop_below || nPieces < 0.9 * alt[0].replace(/ /g, "").length) {
+        final.push(b); out.push(alt);
+        return;
+      }
+    }
+    final.push(...g); out.push(...r);
+  });
+  const angle = pageSkew(final);
+  const order = readingOrder(final, angle, out.map(x => x[0]), CFG.cols);
+  return { rows: order.rows || [], ext: order.ext || [], angle, rec: out.map(x => [x[0], x[1]]),
+           chars: out.map(x => x[2]), boxes: final };
+}
+
+async function sideways(gray, boxes) {
+  const votes = boxes.map(b => vertical(b, 2));
+  const vert = boxes.filter((_, i) => votes[i] === 1);
+  if (vert.length < 3 || vert.length <= votes.filter(v => v === -1).length) return 0;
+  vert.sort((p, q) => dist(q[0], q[3]) - dist(p[0], p[3]));
+  const raw = vert.slice(0, CFG.ori.sample).map(b => cropLine(gray, b, 0));
+  const res = await recognize([...raw.map(c => rot90(c, 1)), ...raw.map(c => rot90(c, -1))]);
+  const ccw = res.slice(0, raw.length).reduce((s, r) => s + r[1], 0);
+  const cw = res.slice(raw.length).reduce((s, r) => s + r[1], 0);
+  return ccw > cw ? 1 : -1;
+}
+
+async function upsideDown(gray, page) {
+  const oc = CFG.ori, boxes = page.boxes;
+  const confs = page.rec.filter(r => r[0].length >= 2).map(r => r[1]);
+  if (confs.length < 3 || median(confs) >= oc.flip_below) return false;
+  const idx = page.rec.map((_, i) => i).filter(i => vertical(boxes[i], 2) === -1)
+    .sort((p, q) => dist(boxes[q][0], boxes[q][1]) - dist(boxes[p][0], boxes[p][1])).slice(0, oc.sample);
+  if (idx.length < 3) return false;
+  const up = mean(idx.map(i => page.rec[i][1]));
+  const flipped = await recognize(idx.map(i => rot90(cropLine(gray, boxes[i], 0), 2)));
+  return mean(flipped.map(r => r[1])) > up + oc.flip_margin;
+}
+
+function nineWindow(line, x0, x1) {
+  const { w, h } = line;
+  const cx = (x0 + x1) / 2 * w, half = h;
+  const a = Math.round(cx - half), b = Math.round(cx + half);
+  const ww = b - a, g = new Uint8Array(ww * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < ww; x++) g[y * ww + x] = line.g[y * w + Math.min(w - 1, Math.max(0, a + x))];
+  }
+  const src = { w: ww, h, g };
+  const r = h > 48 ? resizeGrayArea(src, 96, 48) : resizeGray(src, 96, 48);
+  const out = new Uint8Array(48 * 80);
+  for (let y = 0; y < 48; y++) for (let x = 0; x < 80; x++) out[y * 80 + x] = r.g[y * 96 + x + 8];
+  return out;
+}
+
+async function ninePass(gray, page, frag) {
+  const at = [], wins = [], out = new Map();
+  page.rec.forEach(([t], i) => {
+    const ch = page.chars[i];
+    if (frag.has(i) || !t.includes("๕") || !ch || ch.map(c => c[0]).join("") !== t) return;
+    const line = cropLine(gray, page.boxes[i], 0);
+    if (line.h >= 1.5 * line.w) return;
+    ch.forEach((c, k) => { if (c[0] === "๕") { at.push([i, k]); wins.push(nineWindow(line, c[1], c[2])); } });
+  });
+  for (let s = 0; s < at.length; s += 64) {
+    const part = wins.slice(s, s + 64);
+    const x = new Float32Array(part.length * 48 * 80);
+    part.forEach((wv, n) => { for (let j = 0; j < wv.length; j++) x[n * 3840 + j] = wv[j] / 127.5 - 1; });
+    const res = await runModel(M.judge9, x, [part.length, 1, 48, 80]);
+    at.slice(s, s + 64).forEach(([i, k], n) => {
+      if (res.data[n] >= CFG.judge9.threshold) {
+        const ch = (out.has(i) ? out.get(i)[1] : page.chars[i]).map(c => [...c]);
+        ch[k][0] = "๙";
+        out.set(i, [ch.map(c => c[0]).join(""), ch]);
+      }
+    });
+  }
+  return out;
+}
+
+const onlyNines = (a, b) => a.length === b.length && [...a].every((x, i) => x === b[i] || (x === "๕" && b[i] === "๙"));
+
+function postText(raw) {
+  let t = fixScripts(canonical(raw));
+  if (CFG.join.decimal_comma) t = t.replace(DECIMAL_COMMA, "$1.$2");
+  return t;
+}
+
+async function read(img) {
+  let gray = toGray(img);
+  let boxes = await detect(img);
+  if (!boxes.length && img.h <= 200 && img.w >= 1.5 * img.h) {
+    boxes = [[[0, 0], [img.w - 1, 0], [img.w - 1, img.h - 1], [0, img.h - 1]]];
+  }
+  const oc = CFG.ori;
+  let rotation = 0, skew = 0;
+  if (oc.enabled) {
+    const k = await sideways(gray, boxes);
+    if (k) {
+      img = rot90(img, k); gray = toGray(img);
+      boxes = await detect(img);
+      rotation = k === -1 ? 90 : 270;
+    }
+    skew = pageSkew(boxes);
+    if (Math.abs(skew) >= oc.deskew_above) {
+      img = deskewImage(img, skew); gray = toGray(img);
+      boxes = await detect(img);
+    }
+  }
+  let page = await pageOf(gray, boxes);
+  if (oc.enabled && !rotation && await upsideDown(gray, page)) {
+    img = rot90(img, 2); gray = toGray(img);
+    boxes = await detect(img);
+    rotation = 180;
+    page = await pageOf(gray, boxes);
+  }
+  const frag = fragments(page.boxes, page.rec);
+  const nine = M.judge9 ? await ninePass(gray, page, frag) : new Map();
+  boxes = page.boxes;
+  const hmed = boxes.length ? lineHeight(boxes) : 1;
+  const rows = [];
+  let nLines = 0;
+  page.rows.forEach(({ items, block }) => {
+    const parts = [], geo = [];
+    for (const i of items) {
+      if (frag.has(i)) continue;
+      const [rawText, conf] = page.rec[i];
+      let text = postText(rawText);
+      if (dropReason(text, conf, dist(boxes[i][0], boxes[i][3]) / hmed)) continue;
+      if (nine.has(i)) {
+        const nt = postText(nine.get(i)[0]);
+        if (onlyNines(text, nt)) text = nt;
+      }
+      parts.push(text);
+      geo.push(page.ext[i]);
+      nLines++;
+    }
+    if (parts.length) {
+      rows.push({
+        text: parts.join(" "), block,
+        x0: Math.min(...geo.map(e => e[0])), x1: Math.max(...geo.map(e => e[1])),
+        y0: Math.min(...geo.map(e => e[2])), y1: Math.max(...geo.map(e => e[3]))
+      });
+    }
+  });
+  return { rows, hline: hmed, width: img.w, height: img.h, rotation, angle: page.angle, lines: nLines };
+}
+
+/* ================= ข้อความ ================= */
+
+self.onmessage = async (event) => {
+  const msg = event.data;
+  try {
+    if (msg.type === "init") {
+      await init(msg);
+      postMessage({ type: "ready" });
+    } else if (msg.type === "read") {
+      const img = { w: msg.width, h: msg.height, d: new Uint8ClampedArray(msg.buffer) };
+      const result = await read(img);
+      postMessage({ type: "result", id: msg.id, result });
+    }
+  } catch (error) {
+    postMessage({ type: "error", id: msg.id, message: String(error && error.message || error) });
+  }
+};
+  </script>
+
   <script>
     "use strict";
 
@@ -1094,6 +2191,32 @@ try {
       [PDFJS_URL]: "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e",
       [TESSERACT_URL]: "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
     };
+
+    /* OpenThai2.2-OCR-Text (iApp, Apache-2.0) — OCR ไทย/อังกฤษที่รันในเบราว์เซอร์ (ONNX)
+       ไฟล์ทั้งหมดถูกตรวจ SHA-256 ก่อนใช้ และตรึงเวอร์ชัน (revision) ไว้ */
+    const OPENTHAI_REV = "81237a7e44cee9588ca31bea0f0abdf0653adcb1";
+    const OPENTHAI_BASE =
+      `https://huggingface.co/iapp/OpenThai2.2-OCR-Text-20261127/resolve/${OPENTHAI_REV}/`;
+    const ORT_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+    const OPENTHAI_FILES = {
+      ortJs:   { url: ORT_BASE + "ort.wasm.min.js", size: 53796,
+                 sha256: "b8a78c408c40da65fdc8ba0846f7b2948e92a4c6d6b23cc8e4165e428ad95443" },
+      ortMjs:  { url: ORT_BASE + "ort-wasm-simd-threaded.mjs", size: 24738,
+                 sha256: "30ed0b5cd1182ede931fea448afb567d4dc705ec957af09f108a2be5f770dac3" },
+      ortWasm: { url: ORT_BASE + "ort-wasm-simd-threaded.wasm", size: 14848852,
+                 sha256: "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d" },
+      dict:    { url: OPENTHAI_BASE + "rec_dict.txt", size: 1783,
+                 sha256: "259ef2636cec0eeae225ae9fd9a63fa9305285650c22d7ec34fe8a82b24c2f1a" },
+      det:     { url: OPENTHAI_BASE + "det.onnx", size: 1780590,
+                 sha256: "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8" },
+      rec:     { url: OPENTHAI_BASE + "rec.onnx", size: 2392837,
+                 sha256: "82ec89533346faadcb30df96703dad2dd7521de65709e60d83fd9745b8968124" },
+      rec2:    { url: OPENTHAI_BASE + "rec2.onnx", size: 2392837,
+                 sha256: "6ec0f96f5ade665fc7eb33a9800ed055bc220870cbf963cf97c4750e64cd27ce" },
+      judge9:  { url: OPENTHAI_BASE + "judge9.onnx", size: 1689357,
+                 sha256: "8e421711f75ecdfa974677f0b76e0771af6cd64170bde0b299c7fe02343e242a" }
+    };
+    const OPENTHAI_LANGS = ["tha+eng", "tha", "eng"];
 
     const OCR_SCALE = 2.5;
     const OCR_MAX_SIDE = 3500;
@@ -1181,6 +2304,7 @@ try {
 
     let activePdfTask = null;
     let activeOcrWorker = null;
+    let activeOpenThaiPool = null;
     let ocrProgressHandler = null;
     let dragDepth = 0;
 
@@ -1222,6 +2346,10 @@ try {
       if (activeOcrWorker) {
         Promise.resolve(activeOcrWorker.terminate()).catch(() => {});
         activeOcrWorker = null;
+      }
+      if (activeOpenThaiPool) {
+        activeOpenThaiPool.terminate();
+        activeOpenThaiPool = null;
       }
       if (activePdfTask) {
         Promise.resolve(activePdfTask.destroy()).catch(() => {});
@@ -1329,6 +2457,7 @@ try {
           pageLength: $("pageLength").value,
           pdfMode: $("pdfMode").value,
           ocrLang: $("ocrLang").value,
+          ocrEngine: $("ocrEngine").value,
           docxStripImages: $("docxStripImages").checked,
           pdfStripHeaderFooter: $("pdfStripHeaderFooter").checked,
           skipFrontMatter: $("skipFrontMatter").checked,
@@ -1548,12 +2677,15 @@ try {
         .trim();
     }
 
-    function ocrTextToBlocks(text) {
+    // OpenThai เว้นวรรคถูกต้องอยู่แล้ว จึงไม่ต้องลบช่องว่างระหว่างอักษรไทยแบบ Tesseract
+    const cleanOpenThaiLine = line => line.replace(/\s+/g, " ").trim();
+
+    function ocrTextToBlocks(text, clean = cleanOcrLine) {
       return text
         .split(/\n\s*\n/)
         .map(paragraph => paragraph
           .split("\n")
-          .map(cleanOcrLine)
+          .map(clean)
           .filter(Boolean)
           .reduce((joined, line) =>
             joined ? joinLines(joined, line) : line, ""))
@@ -1574,11 +2706,340 @@ try {
           if (band && text) bandLines.push({ band, text });
         }
         const text = data.text || "";
-        return { text, bandLines, blocks: ocrTextToBlocks(text) };
+        return { text, bandLines, blocks: ocrTextToBlocks(text), clean: cleanOcrLine };
       } finally {
         canvas.width = 0;
         canvas.height = 0;
       }
+    }
+
+    /* ================= OCR: OpenThai 2.2 (ONNX ในเบราว์เซอร์) =================
+       ตัวเอนจินอยู่ใน <script id="openthaiWorkerSrc"> และรันใน Web Worker
+       หลายตัวพร้อมกัน (หน้าละ worker) เพราะ ONNX Runtime แบบหลายเธรดต้องใช้
+       cross-origin isolation ซึ่งหน้าเว็บธรรมดาไม่มี */
+
+    async function sha256Hex(buffer) {
+      const digest = await crypto.subtle.digest("SHA-256", buffer);
+      return [...new Uint8Array(digest)]
+        .map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    // ดาวน์โหลด + ตรวจ SHA-256 (เก็บใน Cache API เมื่อเปิดผ่าน https/localhost)
+    async function fetchVerified(file, onBytes) {
+      let cache = null;
+      try {
+        cache = window.caches && window.isSecureContext
+          ? await caches.open("aun-sabai-openthai-v1") : null;
+      } catch { cache = null; }
+
+      if (cache) {
+        const hit = await cache.match(file.url);
+        if (hit) {
+          const buffer = await hit.arrayBuffer();
+          if (await sha256Hex(buffer) === file.sha256) {
+            onBytes(buffer.byteLength);
+            return buffer;
+          }
+          await cache.delete(file.url);
+        }
+      }
+
+      const response = await fetch(file.url, { mode: "cors", credentials: "omit" });
+      if (!response.ok) throw new Error("OPENTHAI_DOWNLOAD_FAILED");
+
+      let buffer;
+      if (response.body) {
+        const reader = response.body.getReader();
+        const parts = [];
+        let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          received += value.length;
+          onBytes(received);
+        }
+        const all = new Uint8Array(received);
+        let offset = 0;
+        for (const part of parts) { all.set(part, offset); offset += part.length; }
+        buffer = all.buffer;
+      } else {
+        buffer = await response.arrayBuffer();
+      }
+
+      if (await sha256Hex(buffer) !== file.sha256) throw new Error("OPENTHAI_INTEGRITY_FAILED");
+      if (cache) {
+        try { await cache.put(file.url, new Response(buffer.slice(0))); } catch { /* โควตาเต็ม */ }
+      }
+      return buffer;
+    }
+
+    // ไฟล์ของ OpenThai ทั้งหมด (โหลดครั้งเดียวต่อการเปิดหน้า แล้วเก็บไว้ในหน่วยความจำ)
+    let openThaiBuffers = null;
+
+    function loadOpenThaiBuffers(onProgress) {
+      if (!openThaiBuffers) {
+        openThaiBuffers = (async () => {
+          const keys = Object.keys(OPENTHAI_FILES);
+          const total = keys.reduce((sum, k) => sum + OPENTHAI_FILES[k].size, 0);
+          const got = {};
+          const report = () => onProgress(
+            keys.reduce((sum, k) => sum + (got[k] || 0), 0) / total);
+          const entries = await Promise.all(keys.map(async key => {
+            const buffer = await fetchVerified(OPENTHAI_FILES[key], bytes => {
+              got[key] = bytes;
+              report();
+            });
+            return [key, buffer];
+          }));
+          return Object.fromEntries(entries);
+        })();
+        openThaiBuffers.catch(() => { openThaiBuffers = null; });
+      }
+      return openThaiBuffers;
+    }
+
+    class OpenThaiPool {
+      constructor(size) {
+        this.size = size;
+        this.workers = [];
+        this.queue = [];
+        this.jobs = new Map();
+        this.nextId = 1;
+        this.closed = false;
+      }
+
+      async start(buffers) {
+        const source = document.getElementById("openthaiWorkerSrc").textContent;
+        const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        try {
+          await Promise.all(Array.from({ length: this.size }, () => this.spawn(url, buffers)));
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+
+      spawn(url, buffers) {
+        return new Promise((resolve, reject) => {
+          const worker = new Worker(url);
+          const slot = { worker, busy: null };
+          worker.onmessage = event => {
+            const msg = event.data;
+            if (msg.type === "ready") {
+              this.workers.push(slot);
+              resolve();
+              this.pump();
+            } else if (msg.type === "result" || msg.type === "error") {
+              const job = slot.busy;
+              slot.busy = null;
+              if (job) {
+                if (msg.type === "result") job.resolve(msg.result);
+                else job.reject(new Error("OPENTHAI_FAILED: " + msg.message));
+              } else if (msg.type === "error") {
+                reject(new Error("OPENTHAI_INIT_FAILED: " + msg.message));
+              }
+              this.pump();
+            }
+          };
+          worker.onerror = event => {
+            event.preventDefault();
+            const error = new Error("OPENTHAI_FAILED: " + (event.message || "worker error"));
+            if (slot.busy) {
+              slot.busy.reject(error);
+              slot.busy = null;
+            }
+            reject(error);
+          };
+          // สำเนาของ buffer ให้แต่ละ worker (ต้นฉบับเก็บไว้สร้าง worker รอบหน้า)
+          worker.postMessage({ type: "init", buffers, wasmUrl: OPENTHAI_FILES.ortWasm.url });
+        });
+      }
+
+      // imageData: ImageData ของหน้าที่เรนเดอร์แล้ว (buffer จะถูกโอนให้ worker)
+      read(imageData) {
+        if (this.closed) return Promise.reject(abortError());
+        return new Promise((resolve, reject) => {
+          this.queue.push({ imageData, resolve, reject });
+          this.pump();
+        });
+      }
+
+      pump() {
+        for (const slot of this.workers) {
+          if (!this.queue.length) return;
+          if (slot.busy) continue;
+          const job = this.queue.shift();
+          slot.busy = job;
+          const { width, height, data } = job.imageData;
+          job.imageData = null;
+          slot.worker.postMessage(
+            { type: "read", id: this.nextId++, width, height, buffer: data.buffer },
+            [data.buffer]);
+        }
+      }
+
+      terminate() {
+        this.closed = true;
+        for (const slot of this.workers) {
+          slot.worker.terminate();
+          if (slot.busy) slot.busy.reject(abortError());
+        }
+        for (const job of this.queue) job.reject(abortError());
+        this.workers = [];
+        this.queue = [];
+      }
+    }
+
+    function openThaiPoolSize(pages) {
+      const cores = navigator.hardwareConcurrency || 2;
+      return Math.max(1, Math.min(4, cores - 1, pages));
+    }
+
+    async function createOpenThaiPool(request, pages) {
+      setProgress(0, "กำลังเตรียม OpenThai OCR…",
+        "ครั้งแรกต้องดาวน์โหลดโมเดลประมาณ 23 MB");
+      const buffers = await loadOpenThaiBuffers(fraction => {
+        if (request === fileRequest) {
+          setProgress(fraction, "กำลังเตรียม OpenThai OCR…",
+            "ครั้งแรกต้องดาวน์โหลดโมเดลประมาณ 23 MB");
+        }
+      });
+      checkCancelled(request);
+
+      const pool = new OpenThaiPool(openThaiPoolSize(pages));
+      activeOpenThaiPool = pool;
+      try {
+        await pool.start(buffers);
+      } catch (error) {
+        pool.terminate();
+        if (activeOpenThaiPool === pool) activeOpenThaiPool = null;
+        throw error;
+      }
+      if (request !== fileRequest) {
+        pool.terminate();
+        throw abortError();
+      }
+      return pool;
+    }
+
+    function quantile(values, q) {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : 0;
+    }
+
+    /* แถวที่ OpenThai อ่านได้ → ข้อความแบ่งย่อหน้า (บรรทัดว่างคั่น)
+       ขึ้นย่อหน้าใหม่เมื่อ: เปลี่ยนคอลัมน์/บล็อก, ช่องว่างแนวตั้งกว้างกว่าปกติ,
+       บรรทัดย่อหน้า (เยื้องเข้า) หรือบรรทัดก่อนหน้าจบสั้น (ไม่ถึงขอบขวา) */
+    function openThaiToOcrResult(result) {
+      const rows = result.rows || [];
+      const hline = result.hline || 1;
+      const height = result.height || 1;
+
+      const extent = new Map();
+      for (const row of rows) {
+        if (!extent.has(row.block)) extent.set(row.block, { lefts: [], rights: [] });
+        extent.get(row.block).lefts.push(row.x0);
+        extent.get(row.block).rights.push(row.x1);
+      }
+      for (const e of extent.values()) {
+        e.left = quantile(e.lefts, 0.15);
+        e.right = quantile(e.rights, 0.85);
+      }
+
+      const gapsInBlock = [];
+      rows.forEach((row, i) => {
+        const prev = rows[i - 1];
+        if (prev && prev.block === row.block) gapsInBlock.push(row.y0 - prev.y1);
+      });
+      const usualGap = gapsInBlock.length ? quantile(gapsInBlock, 0.5) : 0;
+
+      const out = [];
+      rows.forEach((row, i) => {
+        const prev = rows[i - 1];
+        const e = extent.get(row.block);
+        const width = Math.max(1, e.right - e.left);
+        const newParagraph = !prev ||
+          prev.block !== row.block ||
+          row.y0 - prev.y1 > Math.max(0.9 * hline, 1.7 * usualGap) ||
+          row.x0 - e.left > 0.9 * hline ||
+          prev.x1 < e.left + 0.8 * width;
+        if (newParagraph && out.length) out.push("");
+        out.push(row.text);
+      });
+
+      const text = out.join("\n");
+      const bandLines = rows
+        .map(row => ({ band: bandOf(((row.y0 + row.y1) / 2) / height), text: cleanOpenThaiLine(row.text) }))
+        .filter(item => item.band && item.text);
+
+      return {
+        text,
+        bandLines,
+        blocks: ocrTextToBlocks(text, cleanOpenThaiLine),
+        clean: cleanOpenThaiLine
+      };
+    }
+
+    async function openThaiPage(page, pool) {
+      const canvas = await renderPageToCanvas(page);
+      let imageData;
+      try {
+        imageData = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return openThaiToOcrResult(await pool.read(imageData));
+    }
+
+    /* เลือกเครื่อง OCR: OpenThai สำหรับไทย/อังกฤษ (ค่าเริ่มต้น), Tesseract สำหรับภาษาอื่น
+       หรือเมื่อโหลด OpenThai ไม่สำเร็จ
+       คืนค่า { name, concurrency, ocr(page, number, total), close(), note } */
+    async function createOcrEngine(request, pages) {
+      const wantOpenThai = $("ocrEngine").value === "openthai" &&
+        OPENTHAI_LANGS.includes($("ocrLang").value);
+      let note = "";
+
+      if (wantOpenThai) {
+        try {
+          const pool = await createOpenThaiPool(request, pages);
+          return {
+            name: "OpenThai",
+            concurrency: pool.size,
+            note,
+            ocr: page => openThaiPage(page, pool),
+            close: () => {
+              pool.terminate();
+              if (activeOpenThaiPool === pool) activeOpenThaiPool = null;
+            }
+          };
+        } catch (error) {
+          if (request !== fileRequest || (error && error.name === "AbortError")) throw error;
+          console.warn("OpenThai OCR ใช้งานไม่ได้ ใช้ Tesseract แทน", error);
+          note = "OpenThai โหลดไม่สำเร็จ ใช้ Tesseract แทน";
+        }
+      }
+
+      const worker = await createOcrWorker(request);
+      return {
+        name: "Tesseract",
+        concurrency: 1,
+        note,
+        ocr: (page, number, total) => {
+          ocrProgressHandler = progress => {
+            setProgress(
+              (number - 1 + progress) / total,
+              "กำลังทำ OCR…",
+              `หน้า ${number} / ${total} · ${Math.round(progress * 100)}%`
+            );
+          };
+          return ocrPage(page, worker).finally(() => { ocrProgressHandler = null; });
+        },
+        close: () => {
+          Promise.resolve(worker.terminate()).catch(() => {});
+          if (activeOcrWorker === worker) activeOcrWorker = null;
+        }
+      };
     }
 
     /* ================= ตัด Header / Footer ของ PDF =================
@@ -1587,7 +3048,7 @@ try {
        2) ซ้ำกันในหลายหน้า (ไม่นับตัวเลข เช่น "บทที่ 1" = "บทที่ 2") */
     const HF_BAND = 0.08;
     const PAGE_NUMBER_ONLY =
-      /^[-–—•\s]*(?:(?:page|หน้า)\s*)?\d{1,4}(?:\s*(?:\/|of|จาก)\s*\d{1,4})?[-–—•\s]*$/i;
+      /^[-–—•\s]*(?:(?:page|หน้า)\s*)?[0-9๐-๙]{1,4}(?:\s*(?:\/|of|จาก)\s*[0-9๐-๙]{1,4})?[-–—•\s]*$/i;
 
     // relTop: 0 = ขอบบนของหน้า, 1 = ขอบล่าง
     function bandOf(relTop) {
@@ -1597,7 +3058,7 @@ try {
     }
 
     function lineSignature(text) {
-      return text.toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+      return text.toLowerCase().replace(/[0-9๐-๙]+/g, "#").replace(/\s+/g, " ").trim();
     }
 
     function bandItemsOf(record) {
@@ -1640,6 +3101,7 @@ try {
        ที่บังเอิญข้อความตรงกันจะไม่ถูกลบ */
     function stripOcrHeaderFooter(ocr, isHeaderFooter) {
       const lines = ocr.text.split("\n");
+      const clean = ocr.clean || cleanOcrLine;
       const drop = new Set();
 
       const scan = (band, order) => {
@@ -1652,10 +3114,10 @@ try {
         let budget = bandItems.length;
         for (const index of order) {
           if (budget <= 0) break;
-          const clean = cleanOcrLine(lines[index]);
-          if (!clean) continue;
+          const text = clean(lines[index]);
+          if (!text) continue;
           budget--;
-          const at = targets.indexOf(clean);
+          const at = targets.indexOf(text);
           if (at >= 0) {
             drop.add(index);
             targets.splice(at, 1);
@@ -1911,8 +3373,10 @@ try {
         : false;
       let skipped = 0;
       const records = [];
-      let worker = null;
+      let engine = null;
       let ocrCount = 0;
+      let ocrDone = 0;
+      const inflight = [];   // OCR ที่กำลังทำอยู่ (OpenThai ทำหลายหน้าพร้อมกัน)
 
       try {
         for (let number = 1; number <= total; number++) {
@@ -1926,7 +3390,6 @@ try {
           const page = await pdf.getPage(number);
           let lines = [];
           let blocks = [];
-          let ocrData = null;
 
           // อ่านเฉพาะข้อความ (ไม่ดึงรูปภาพจาก PDF)
           if (mode !== "ocr") {
@@ -1954,44 +3417,44 @@ try {
           }
 
           if (mode === "ocr" || (mode === "auto" && await autoNeedsOcr(page, blocks))) {
-            if (!worker) worker = await createOcrWorker(request);
+            if (!engine) engine = await createOcrEngine(request, total - number + 1);
             checkCancelled(request);
 
-            ocrProgressHandler = progress => {
-              setProgress(
-                (number - 1 + progress) / total,
-                "กำลังทำ OCR…",
-                `หน้า ${number} / ${total} · ${Math.round(progress * 100)}%`
-              );
-            };
+            // จองตำแหน่งไว้ตามลำดับหน้า แล้วเติมผล OCR เมื่อเสร็จ
+            const record = { number, lines, ocr: null };
+            records.push(record);
 
-            const result = await ocrPage(page, worker);
-            ocrProgressHandler = null;
+            const job = engine.ocr(page, number, total).then(result => {
+              if (skipFront && number <= frontLimit &&
+                  looksLikeTocPage(result.text.split("\n"))) {
+                record.skip = true;
+                skipped++;
+              } else if (mode === "ocr" || result.blocks.length) {
+                record.ocr = result;
+                record.lines = [];
+                ocrCount++;
+              }
+              ocrDone++;
+              if (engine.concurrency > 1 && request === fileRequest) {
+                setProgress(number / total, `กำลังทำ OCR (${engine.name})…`,
+                  `หน้า ${number} / ${total} · เสร็จแล้ว ${ocrDone} หน้า`);
+              }
+            }).finally(() => page.cleanup());
+            job.catch(() => {}); // ข้อผิดพลาดจะถูกจัดการตอน await ด้านล่าง
+            inflight.push(job);
 
-            if (skipFront && number <= frontLimit &&
-                looksLikeTocPage(result.text.split("\n"))) {
-              skipped++;
-              page.cleanup();
-              records.push({ number, skip: true });
-              continue;
-            }
-
-            if (mode === "ocr" || result.blocks.length) {
-              ocrData = result;
-              ocrCount++;
-            }
+            if (inflight.length >= engine.concurrency) await inflight.shift();
+            continue;
           }
 
           page.cleanup();
-          records.push({ number, lines: ocrData ? [] : lines, ocr: ocrData });
+          records.push({ number, lines, ocr: null });
         }
+
+        await Promise.all(inflight);
       } finally {
         ocrProgressHandler = null;
-
-        if (worker) {
-          Promise.resolve(worker.terminate()).catch(() => {});
-          if (activeOcrWorker === worker) activeOcrWorker = null;
-        }
+        if (engine) engine.close();
 
         Promise.resolve(pdf.destroy()).catch(() => {});
         if (activePdfTask === task) activePdfTask = null;
@@ -2010,7 +3473,7 @@ try {
           const text = isHeaderFooter
             ? stripOcrHeaderFooter(record.ocr, isHeaderFooter)
             : record.ocr.text;
-          blocks = ocrTextToBlocks(text);
+          blocks = ocrTextToBlocks(text, record.ocr.clean);
         } else {
           let lines = record.lines;
           if (isHeaderFooter) {
@@ -2039,8 +3502,9 @@ try {
       return {
         html: html.join("\n"),
         note: (ocrCount
-          ? `ใช้ OCR ${ocrCount} จาก ${total} หน้า`
+          ? `ใช้ OCR (${engine.name}) ${ocrCount} จาก ${total} หน้า`
           : `PDF ${total} หน้า`) +
+          (engine && engine.note ? ` · ${engine.note}` : "") +
           (stripHF ? " · ตัดหัว/ท้ายกระดาษ" : "") +
           (skipped ? ` · ข้ามสารบัญ/หน้ารูป ${skipped} หน้า` : "")
       };
@@ -3456,6 +4920,7 @@ try {
 
       $("pdfMode").value = saved.pdfMode || "auto";
       $("ocrLang").value = saved.ocrLang || "tha+eng";
+      $("ocrEngine").value = saved.ocrEngine === "tesseract" ? "tesseract" : "openthai";
       $("sourceLanguage").value = saved.sourceLanguage || "en";
       $("readFromPage").checked = saved.readFromPage !== false;
       $("rememberPos").checked = saved.rememberPos !== false;
@@ -3514,6 +4979,12 @@ try {
       });
 
       $("ocrLang").addEventListener("change", saveSettings);
+      $("ocrEngine").addEventListener("change", () => {
+        saveSettings();
+        if (isPdfFile(reprocessTarget())) {
+          setStatus("บันทึกเครื่อง OCR แล้ว กด «ประมวลผล PDF ใหม่» เพื่อใช้ค่านี้");
+        }
+      });
 
       $("skipFrontMatter").checked = saved.skipFrontMatter !== false; // เปิดเป็นค่าเริ่มต้น
 
