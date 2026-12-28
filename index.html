@@ -3864,8 +3864,11 @@ self.onmessage = async (event) => {
        1) เป็นเลขหน้าล้วน ๆ หรือ
        2) ซ้ำกันในหลายหน้า (ไม่นับตัวเลข เช่น "บทที่ 1" = "บทที่ 2") */
     const HF_BAND = 0.08;
-    const PAGE_NUMBER_ONLY =
-      /^[-–—•\s]*(?:(?:page|หน้า)\s*)?[0-9๐-๙]{1,4}(?:\s*(?:\/|of|จาก)\s*[0-9๐-๙]{1,4})?[-–—•\s]*$/i;
+    // เลขหน้า: ตัวเลข เลขโรมันตัวเล็ก (ii, xiv) หรือพยัญชนะตัวเดียว (ก ข ค) ของหน้าต้นเล่ม
+    const PAGE_NUMBER = "[0-9๐-๙]{1,4}|(?=[ivxl])(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})|[ก-ฮ]";
+    const PAGE_NUMBER_ONLY = new RegExp(
+      `^[-–—•\\s]*(?:(?:[Pp]age|PAGE|หน้า)\\s*)?(?:${PAGE_NUMBER})` +
+      "(?:\\s*(?:/|of|จาก)\\s*[0-9๐-๙]{1,4})?[-–—•\\s]*$");
 
     // relTop: 0 = ขอบบนของหน้า, 1 = ขอบล่าง
     function bandOf(relTop) {
@@ -3930,32 +3933,129 @@ self.onmessage = async (event) => {
     /* ================= แปลงไฟล์ ================= */
 
     /* ================= ตัดส่วนที่ไม่ใช่เนื้อหา (สารบัญ / หน้ารูป ช่วงต้นเล่ม) =================
-       ใช้เกณฑ์แบบระมัดระวัง และดูเฉพาะช่วงต้นของเอกสารเท่านั้น */
+       ดูเฉพาะช่วงต้นของเอกสาร และหยุดทันทีที่เนื้อหาเริ่ม: ถ้าไม่แน่ใจให้เก็บไว้
+       เพราะสารบัญที่เหลืออยู่แค่รก แต่เนื้อหาที่ถูกตัดไปผู้อ่านจะไม่รู้เลยว่าหาย */
     const TOC_TITLE =
-      /^\s*(สารบัญ(?:เรื่อง|ตาราง|ภาพ|รูป|รูปภาพ|แผนภูมิ)?|table of contents|contents|list of (?:figures|tables)|index of (?:figures|tables))\s*:?\s*$/i;
-    const TOC_LEADER = /(?:\.{3,}|…|·{3,}|‧{3,}|_{3,})\s*(?:\d{1,4}|[ivxlc]{1,6})\s*$/i;
+      /^\s*(?:สารบัญ(?:เรื่อง|ตาราง|ภาพ|รูป|รูปภาพ|แผนภูมิ|บท)?|(?:table of )?contents|list of (?:figures|tables|illustrations)|index of (?:figures|tables)|目录|目錄|目次|목차|차례)\s*(?:\(?(?:ต่อ|continued)\)?)?\s*:?\s*$/i;
+    // จุดไข่ปลาตามด้วยเลขหน้า พบเฉพาะในสารบัญ
+    const TOC_LEADER = /(?:(?:[.·‧_]\s?){3,}|(?:…\s?){2,})\s*([\d๐-๙]{1,4}|[ivxlc]{1,6})\s*$/i;
+    const TOC_PAGE = new RegExp(`^.*[^\\s…][\\s…]+(${PAGE_NUMBER})$`);
     const TOC_NUMBERED =
-      /^(?:\d+(?:\.\d+)*[.)]?\s|บทที่\s*\d+|chapter\s+\d+|ภาคผนวก|appendix|[ivx]+\.\s)/i;
-    const TOC_PAGE_END = /\s\d{1,4}$/;
+      /^(?:\(?[\d๐-๙]+(?:\.[\d๐-๙]+)*[.)]?\s|[ivx]+\.\s|ภาคผนวก|คำนำ|บทนำ|บทส่งท้าย|appendix|preface|prologue|epilogue|introduction)/i;
+    // "บทที่ 1 ลมหนาว" → คำนำหน้า เลขบท ชื่อบท
+    const CHAPTER_LABEL =
+      /^(chapter|part|book|volume|vol\.?|episode|บทที่|ตอนที่|ภาคที่|เล่มที่|บท|ตอน|ภาค|เล่ม)\s*([\d๐-๙]{1,4})(?![\d๐-๙])\s*[.:]?\s*(.*)$/i;
 
-    // loose = ใช้เมื่อเจอหัวข้อ "สารบัญ" แล้ว (บรรทัดที่ลงท้ายด้วยเลขหน้าก็นับ)
-    function isTocEntry(text, loose = false) {
+    const numberOf = digits =>
+      Number(digits.replace(/[๐-๙]/g, d => d.charCodeAt(0) - 0x0E50)) || 0;   // เลขโรมัน/ตัวอักษร = 0
+
+    /* ข้อความนี้เป็นรายการสารบัญหรือไม่ (toc = สิ่งที่พบมาแล้วในสารบัญเดียวกัน)
+       titled = อยู่ใต้หัวข้อ "สารบัญ" จึงไม่ต้องมีเลขบทนำหน้า */
+    function isTocEntry(text, toc, titled) {
       const t = text.replace(/\s+/g, " ").trim();
-      if (t.length < 3 || t.length > (loose ? 120 : 160)) return false;
-      if (TOC_LEADER.test(t)) return true;
-      if (loose) return TOC_PAGE_END.test(t);
-      return TOC_NUMBERED.test(t) && TOC_PAGE_END.test(t);
+      if (t.length > 160) return false;
+
+      const [, kind = "", chapter = "", title = ""] = CHAPTER_LABEL.exec(t) || [];
+      const leader = TOC_LEADER.exec(t);
+      // ตัวเลขใน "บทที่ 1" คือเลขบท ไม่ใช่เลขหน้า
+      const match = leader || (kind && !title ? null : TOC_PAGE.exec(t));
+      const page = match ? numberOf(match[1]) : 0;
+      // เลขหน้าเรียงจากน้อยไปมาก ต่างจากตัวเลขท้ายประโยค เช่น อายุ หรือปี พ.ศ.
+      const inOrder = page >= toc.page && page <= Math.max(toc.page, toc.last) + 600;
+
+      if (match && (titled
+        ? leader || inOrder
+        : inOrder && (leader || kind || TOC_NUMBERED.test(t) || CHAPTER_LINE.test(t)))) {
+        toc.page = Math.max(toc.page, page);
+        toc.last = Math.max(toc.last, page);
+        if (leader) toc.firm++;
+      } else {
+        // สารบัญที่ไม่มีเลขหน้า: เลขบทต้องเรียงต่อกัน
+        const before = toc.chapters[kind];
+        if (!titled || !kind) return false;
+        if (before === undefined ? toc.page : numberOf(chapter) !== before + 1) return false;
+      }
+      if (kind) toc.chapters[kind] = numberOf(chapter);
+      return true;
     }
 
-    function looksLikeTocPage(texts) {
-      const lines = texts.map(t => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-      if (lines.length < 4) return false;
+    /* หาช่วงของสารบัญในลำดับข้อความ (บล็อกของ DOCX หรือบรรทัดของหน้า PDF)
+       items: { texts, sure, heading } — sure = เป็นลิงก์ภายในทั้งบรรทัด จึงเป็นรายการแน่นอน
+       สารบัญต้องเริ่มในช่วง start ถึง limit · previous: สารบัญท้ายหน้าก่อนที่อาจต่อมาหน้านี้
+       คืน { from, to, toc } หรือ null */
+    function findToc(items, start = 0, limit = items.length, previous = null) {
+      const isTitle = text => TOC_TITLE.test(text);
+      const keyOf = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+      const newToc = () => ({ page: 0, last: 0, firm: 0, chapters: {}, keys: [] });
+      const accepts = (item, texts, toc, titled) => {
+        const trial = { ...toc, chapters: { ...toc.chapters } };
+        const hits = texts.filter(text => isTocEntry(text, trial, titled)).length;
+        if (!item.sure && hits < texts.length * 0.6) return false;
+        toc.keys.push(...texts.map(keyOf));
+        Object.assign(toc, trial);
+        return true;
+      };
 
-      const hasTitle = lines.slice(0, 3).some(l => TOC_TITLE.test(l));
-      const entries = lines.filter(l => isTocEntry(l, hasTitle)).length;
-      const ratio = entries / lines.length;
+      const next = test => items.findIndex((item, i) => i >= start && i < limit && test(item));
 
-      return (hasTitle && ratio >= 0.3) || (lines.length >= 6 && ratio >= 0.5);
+      while (start < limit) {
+        const titleAt = next(item => item.texts.some(isTitle));
+        const titled = titleAt >= 0 || !!previous;
+        const from = previous ? start : titled ? titleAt
+          : next(item => item.texts.length && accepts(item, item.texts, newToc(), false));
+        if (from < 0) return null;
+
+        const toc = previous ? { ...previous.toc, firm: 0 } : newToc();
+        let to = -1, count = 0, between = 0, misses = 0;
+
+        for (let i = from; i < items.length && misses < 3; i++) {
+          const texts = items[i].texts.filter(text => !isTitle(text));
+          if (texts.length < items[i].texts.length) {   // สารบัญใหม่ เช่น "สารบัญภาพ" เลขหน้านับใหม่
+            toc.page = 0;
+            toc.chapters = {};
+          }
+          if (!texts.length) continue;
+
+          // เจอชื่อที่อยู่ในสารบัญแล้วซ้ำอีกครั้ง = หัวข้อของเนื้อหาจริง
+          const key = keyOf(texts[0]);
+          if (!items[i].sure && key.length > 2 && toc.keys.some(known => known.includes(key))) break;
+
+          if (accepts(items[i], texts, toc, titled)) {
+            to = i;
+            count += texts.length;
+            between += misses;
+            misses = 0;
+            if (items[i].sure) toc.firm++;
+            continue;
+          }
+          if (items[i].heading || texts.join(" ").length > 120) break;   // เนื้อหาเริ่มแล้ว
+          misses++;   // รายการที่ขึ้นบรรทัดใหม่กลางชื่อ หรือชื่อภาคที่ไม่มีเลขหน้า
+        }
+
+        const needed = !titled ? 5 : toc.firm ? 1 : toc.last && !previous ? 2 : 3;
+        if (count >= needed && (titled && toc.firm || between <= count / 2)) return { from, to, toc };
+        if (previous) return null;
+        start = from + 1;   // ไม่ใช่สารบัญ มองหาต่อจากตรงนี้
+      }
+      return null;
+    }
+
+    // ตัดสารบัญช่วงต้นเล่มออกจากบรรทัดของ PDF คืนจำนวนหน้าที่ตัด
+    function stripPdfToc(records) {
+      let previous = null, stripped = 0;
+      for (const record of records) {
+        const items = record.lines.map(({ text }) => ({ texts: PAGE_NUMBER_ONLY.test(text) ? [] : [text] }));
+        const found = findToc(items, 0, items.length, previous);
+        // สารบัญยาวถึงท้ายหน้า: หน้าถัดไปอาจต่อโดยไม่มีหัวข้อ
+        previous = found && found.to >= items.length - 3 ? found : null;
+        if (!found) continue;
+
+        record.lines.splice(found.from, found.to - found.from + 1);
+        // เหลือแค่หัว/ท้ายกระดาษ: ไม่ต้องแสดงหน้านี้
+        record.skip = record.lines.every(l => bandOf(l.relTop) || PAGE_NUMBER_ONLY.test(l.text));
+        stripped++;
+      }
+      return stripped;
     }
 
     // สุ่มดูหน้านอกช่วงต้นเล่ม ว่าเอกสารนี้เป็น PDF ที่มีข้อความจริงหรือเป็นภาพสแกนทั้งเล่ม
@@ -3988,66 +4088,47 @@ self.onmessage = async (event) => {
       const limit = Math.min(blocks.length,
         Math.max(30, Math.ceil(blocks.length * 0.25)));
 
-      const textOf = el => el.textContent.replace(/\s+/g, " ").trim();
-      const entriesOf = el => /^(UL|OL)$/.test(el.tagName)
-        ? [...el.querySelectorAll("li")].map(textOf).filter(Boolean)
-        : [textOf(el)].filter(Boolean);
-
-      const isEntryBlock = (el, loose) => {
-        if (el.querySelector("img") && !textOf(el)) return true;
-        const items = entriesOf(el);
-        if (!items.length) return true; // บล็อกว่าง
-        const hits = items.filter(t => isTocEntry(t, loose)).length;
-        return hits / items.length >= 0.6;
+      // บรรทัดข้อความในบล็อก: ข้อของรายการ แถวของตาราง หรือบรรทัดที่คั่นด้วย <br>
+      const rowsOf = el => el.matches("ul, ol") ? [...el.querySelectorAll("li")]
+        : el.matches("table") ? [...el.rows] : [el];
+      const textsOf = el => rowsOf(el).flatMap(row => {
+        const copy = row.cloneNode(true);
+        copy.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+        return row.matches("tr") ? [...copy.cells].map(cell => cell.textContent.trim()).join("\t")
+          : copy.textContent.split("\n");
+      }).map(text => text.trim()).filter(Boolean);
+      // ทั้งบรรทัดเป็นลิงก์ไปยังตำแหน่งในเอกสารเดียวกัน (สารบัญของ Google Docs)
+      const isLink = row => {
+        const links = [...row.querySelectorAll('a[href^="#"]')].map(a => a.textContent).join("");
+        return links.length > row.textContent.trim().length * 0.8 && links.length > 1;
       };
 
-      const remove = new Set();
+      const items = blocks.map(el => ({
+        texts: textsOf(el),
+        sure: el.matches(".docx-toc") || rowsOf(el).every(isLink),
+        heading: /^H[1-6]$/.test(el.tagName)
+      }));
 
-      // 1) หัวข้อ "สารบัญ" + รายการที่ตามมา
-      let i = 0;
-      while (i < limit) {
-        if (TOC_TITLE.test(textOf(blocks[i]))) {
-          remove.add(blocks[i]);
-          let j = i + 1, lastEntry = i, misses = 0;
-          while (j < blocks.length && misses < 2) {
-            if (isEntryBlock(blocks[j], true)) { lastEntry = j; misses = 0; }
-            else misses++;
-            j++;
-          }
-          for (let k = i + 1; k <= lastEntry; k++) remove.add(blocks[k]);
-          i = lastEntry + 1;
-        } else {
-          i++;
-        }
+      const remove = new Set(blocks.filter(el => el.matches(".docx-toc")));
+      for (let found; (found = findToc(items, found ? found.to + 1 : 0, limit));) {
+        blocks.slice(found.from, found.to + 1).forEach(el => remove.add(el));
       }
 
-      // 2) ไม่มีหัวข้อ แต่มีรายการแบบสารบัญต่อกัน 5 บรรทัดขึ้นไป
-      let run = [];
-      for (let k = 0; k < limit; k++) {
-        const el = blocks[k];
-        if (!remove.has(el) && entriesOf(el).length && isEntryBlock(el, false)) {
-          run.push(el);
-        } else {
-          if (run.length >= 5) run.forEach(x => remove.add(x));
-          run = [];
-        }
-      }
-      if (run.length >= 5) run.forEach(x => remove.add(x));
-
-      // 3) บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
-      //    หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
-      //    เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
+      // บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
+      // หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
+      // เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
       for (let k = 0; k < limit; k++) {
         const el = blocks[k];
         if (remove.has(el)) continue;
-        if (el.querySelector("img") && !textOf(el)) {
+        if (el.querySelector("img") && !items[k].texts.length) {
           remove.add(el);
-        } else if (textOf(el)) {
+        } else if (items[k].texts.length) {
           break;
         }
       }
 
       remove.forEach(el => el.remove());
+      if (!template.content.textContent.trim()) return { html, removed: 0 };   // ทั้งไฟล์มีแต่ส่วนที่จะตัด
       return { html: template.innerHTML, removed: remove.size };
     }
 
@@ -4071,11 +4152,18 @@ self.onmessage = async (event) => {
       if (!window.mammoth) throw new Error("LIBRARY_LOAD_FAILED");
 
       const stripImages = $("docxStripImages").checked;
+      const skipFront = $("skipFrontMatter").checked;
 
       setProgress(0.35, "กำลังเปิดไฟล์ Word…", file.name);
       const buffer = await file.arrayBuffer();
 
-      const options = {};
+      const options = {
+        idPrefix: "doc-",   // ชื่อบุ๊กมาร์กต้องไม่ซ้ำกับ id ของหน้านี้ เช่น "audioPanel"
+        styleMap: skipFront ? [
+          "p[style-name^='toc '] => p.docx-toc:fresh",
+          "p[style-name='table of figures'] => p.docx-toc:fresh"
+        ] : []
+      };
       if (stripImages) {
         // ไม่อ่านข้อมูลรูป (ไม่แปลงเป็น base64) เพื่อให้เร็วขึ้นและเบาลง
         options.convertImage = mammoth.images.imgElement(
@@ -4084,10 +4172,10 @@ self.onmessage = async (event) => {
       }
 
       const result = await mammoth.convertToHtml({ arrayBuffer: buffer }, options);
-      let html = stripImages ? stripDocxImages(result.value) : result.value;
+      let html = normalizeThai(stripImages ? stripDocxImages(result.value) : result.value);
 
       let skippedParts = 0;
-      if ($("skipFrontMatter").checked) {
+      if (skipFront) {
         const trimmed = stripDocxFrontMatter(html);
         html = trimmed.html;
         skippedParts = trimmed.removed;
@@ -4206,19 +4294,13 @@ self.onmessage = async (event) => {
             continue;
           }
 
-          if (mode !== "ocr" && skipFront && number <= frontLimit) {
-            const texts = record.lines.map(l => cleanPdfText(l.text)).filter(Boolean);
-            const isToc = looksLikeTocPage(texts);
-            // เอกสารมีข้อความจริง แต่หน้าต้นเล่มไม่มีข้อความ = หน้ารูป/หน้าว่าง
-            // ส่วนที่มีข้อความสั้น เช่นชื่อบทหรือคำอุทิศ ยังเป็นเนื้อหาของหนังสือ
-            const isImagePage = mode === "auto" && textBased && !texts.length;
-
-            if (isToc || isImagePage) {
-              skipped++;
-              pagesDone++;
-              page.cleanup();
-              continue;
-            }
+          // เอกสารมีข้อความจริง แต่หน้าต้นเล่มไม่มีข้อความ = หน้ารูป/หน้าว่าง
+          // ส่วนที่มีข้อความสั้น เช่นชื่อบทหรือคำอุทิศ ยังเป็นเนื้อหาของหนังสือ
+          if (textBased && number <= frontLimit && !record.lines.some(l => cleanPdfText(l.text))) {
+            skipped++;
+            pagesDone++;
+            page.cleanup();
+            continue;
           }
 
           if (needsOcr && !engine && !engineFailed) {
@@ -4253,10 +4335,7 @@ self.onmessage = async (event) => {
               return read(); // ลองซ้ำหนึ่งครั้ง
             })
             .then(lines => {
-              if (skipFront && number <= frontLimit && looksLikeTocPage(lines.map(l => l.text))) {
-                record.skip = true;
-                skipped++;
-              } else if (mode === "ocr" || lines.length) {
+              if (mode === "ocr" || lines.length) {
                 record.ocr = true;
                 record.lines = lines;
                 ocrCount++;
@@ -4283,8 +4362,10 @@ self.onmessage = async (event) => {
         if (engine) engine.close();
       }
 
-      const { html, textFound } = pdfRecordsToHtml(records.filter(record => !record.skip), total, stripHF);
+      const front = skipFront ? frontLimit : 0;
+      const { html, textFound, tocPages } = pdfRecordsToHtml(records, total, stripHF, front);
       if (!textFound && lastError) throw lastError;
+      skipped += tocPages;
 
       const failed = records.filter(record => record.failed).length;
       return {
@@ -4300,8 +4381,9 @@ self.onmessage = async (event) => {
       };
     }
 
-    // ตัดหัว/ท้ายกระดาษ (เมื่อเปิดตัวเลือก) แล้วรวมบรรทัดเป็นย่อหน้า
-    function pdfRecordsToHtml(records, total, stripHF) {
+    // ตัดหัว/ท้ายกระดาษและสารบัญ (เมื่อเปิดตัวเลือก) แล้วรวมบรรทัดเป็นย่อหน้า
+    // frontLimit = ดูสารบัญเฉพาะหน้าที่ 1 ถึงหน้านี้ (0 = ไม่ตัด)
+    function pdfRecordsToHtml(records, total, stripHF, frontLimit = 0) {
       const fromText = records.filter(record => !record.ocr);
       const lostSaraAm = losesSaraAm(fromText.flatMap(record => record.lines));
       for (const record of fromText) {
@@ -4317,6 +4399,9 @@ self.onmessage = async (event) => {
           return !band || !isHeaderFooter(band, l.text);
         });
       }
+
+      const tocPages = stripPdfToc(records.filter(record => record.number <= frontLimit));
+      records = records.filter(record => !record.skip);
 
       const textLayout = measureLayout(fromText.map(record => record.lines));
       const ocrLayout = measureLayout(records.filter(record => record.ocr).map(record => record.lines));
@@ -4347,7 +4432,7 @@ self.onmessage = async (event) => {
           html: "<p>ไม่พบข้อความใน PDF นี้ ลองเลือกโหมด «OCR ทุกหน้า» แล้วกด «ประมวลผล PDF ใหม่»</p>"
         });
       }
-      return { html: parts.map(part => part.html || blockToHtml(part)).join("\n"), textFound };
+      return { html: parts.map(part => part.html || blockToHtml(part)).join("\n"), textFound, tocPages };
     }
 
     /* ================= การแบ่งหน้า ================= */
