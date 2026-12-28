@@ -556,6 +556,15 @@ try {
     outline: 2px solid var(--highlight);
     box-shadow: -3px 0 0 var(--accent);
   }
+  /* เน้นเฉพาะท่อนที่กำลังอ่าน ส่วนที่เหลือของย่อหน้าเป็นสีจาง */
+  @supports selector(::highlight(reader-speech)) {
+    .flow .speaking {
+      background: color-mix(in srgb, var(--highlight) 32%, transparent);
+      outline-color: transparent;
+    }
+  }
+  ::highlight(reader-speech) { background: #ffe37a; color: #21263a; }
+  html.dark ::highlight(reader-speech) { background: #6f6332; color: #fff; }
 
   /* ---------- มุมมองอ่านต่อเนื่อง ---------- */
   .reader-article {
@@ -1091,7 +1100,8 @@ try {
 
       <!-- ====== แผงเสียง ====== -->
       <section id="audioPanel" class="audio-panel" aria-label="เครื่องมืออ่านออกเสียง" hidden>
-        <button id="playBtn" class="primary" type="button" disabled>▶ อ่านจากหน้านี้</button>
+        <button id="playBtn" class="primary" type="button" disabled
+          title="เริ่มจากย่อหน้าแรกที่เห็นบนจอ">▶ อ่านจากหน้านี้</button>
 
         <div class="audio-group">
           <button id="prevBtn" class="secondary" type="button" disabled
@@ -2653,6 +2663,11 @@ self.onmessage = async (event) => {
     let delayDeadline = 0;
     let delayRemaining = 0;
     let speechLoading = false;
+    let held = false;           // กดพักตอนที่ยังไม่มีเสียง (รอแปล เตรียมหน้า) ให้รอจนกดเล่นต่อ
+    let speechRetries = 0;
+    let blockMisses = 0;        // จำนวนย่อหน้าติดกันที่รอแล้วไม่ถูกแปล (ครบ 2 ครั้งเลิกรอ)
+    let userScrolledAt = 0;     // ผู้ใช้เลื่อนจอเองล่าสุดเมื่อไร (ไม่เลื่อนตามเสียงมาแย่ง)
+    let followingUntil = 0;     // จอกำลังเลื่อนตามเสียงถึงเวลานี้
     let speechPage = 0;
     let pendingPage = -1;
     let utteranceId = 0;
@@ -4523,11 +4538,10 @@ self.onmessage = async (event) => {
       return Math.max(0, $("readerTools").getBoundingClientRect().bottom);
     }
 
-    // ย่อหน้าที่กำลังอ่านออกเสียง หรือย่อหน้าแรกที่ยังเห็นบนจอ
-    function currentElement() {
+    // ย่อหน้าแรกที่ยังเห็นบนจอ
+    function firstVisible() {
       const flow = shownFlow();
       if (!flow || typeof flow.firstElementChild?._i !== "number") return null;
-      if (highlighted && highlighted.parentElement === flow) return highlighted;
 
       // ค้นแบบแบ่งครึ่ง ไม่ต้องวัดทุกย่อหน้าของหนังสือ
       const edge = toolbarBottom();
@@ -4540,8 +4554,9 @@ self.onmessage = async (event) => {
       return flow.children[lo];
     }
 
+    // ที่อ่านอยู่ตอนนี้: ย่อหน้าที่กำลังอ่านออกเสียง หรือย่อหน้าแรกที่เห็น
     function currentAnchor() {
-      const el = currentElement();
+      const el = highlighted?.parentElement === shownFlow() ? highlighted : firstVisible();
       return el ? anchorOf(el) : pendingRestore;
     }
 
@@ -4575,9 +4590,13 @@ self.onmessage = async (event) => {
         blocks.find(el => el._i >= block);
     }
 
-    // จำย่อหน้าที่กำลังอ่านกับตำแหน่งบนจอ แล้วเลื่อนกลับให้ตรงเดิมหลังข้อความขยับ
+    // จำย่อหน้าที่เห็นอยู่กับตำแหน่งบนจอ แล้วเลื่อนกลับให้ตรงเดิมหลังข้อความขยับ
     function notePlace() {
-      const el = currentElement();
+      let el = firstVisible();
+      if (el && highlighted?.parentElement === el.parentElement) {
+        const box = highlighted.getBoundingClientRect();
+        if (box.bottom > toolbarBottom() && box.top < window.innerHeight) el = highlighted;
+      }
       place = el ? { anchor: anchorOf(el), top: el.getBoundingClientRect().top } : null;
     }
 
@@ -4665,7 +4684,10 @@ self.onmessage = async (event) => {
        Edge แปลและเสียงอ่านทำงานทีละบล็อก จึงตัดที่จบข้อ จบประโยค หรือวรรคก่อน
        จุดตัด = { node, index } ใน DOM, at = ตำแหน่งในข้อความ, y() = ความสูงที่ตัด */
     const SENTENCE_BREAK = /[.!?…]["'”’)\]]*\s+|[。！？…][」』”’）]*/g;
-    const PHRASE_BREAK = /[,;:—]\s+|[、，；：]|[\u0E00-\u0E7F]\s+(?=[\u0E01-\u0E2E\u0E40-\u0E44“"‘(])/g;
+    const PHRASE_BREAK = /[,;:—]["'”’)\]]*\s+|[、，；：]|[\u0E01-\u0E45\u0E47-\u0E4E”’")]\s+(?=[\u0E01-\u0E2E\u0E40-\u0E44“"‘(])/g;
+    // จุดของคำย่อไม่ใช่จบประโยค: Mr. · J. K. · พ.ศ. · ดร. · น.
+    const ABBREVIATION =
+      /(?:^|[\s("“'‘])(?:Mrs?|Ms|Drs?|St|Prof|Sr|Jr|vs|No|Vol|Ch|[A-Z]|(?:[\u0E01-\u0E2E\u0E40-\u0E44]{1,3}\.)*[\u0E01-\u0E4E]{1,3})\.\s*$/;
 
     // จุดตัดตามโครงสร้าง: ก่อนข้อของรายการ แถวของตาราง ย่อหน้าย่อย รูปใหญ่ และหลัง <br>
     function structureStops(block) {
@@ -4742,19 +4764,27 @@ self.onmessage = async (event) => {
       };
     }
 
-    // จุดตัดในข้อความที่ดีที่สุดระหว่าง from ถึง fit (ตัวอักษรสุดท้ายที่ยังอยู่ในหน้า)
-    function textBreak(text, from, fit) {
-      for (const [pattern, share] of [[SENTENCE_BREAK, 0.3], [PHRASE_BREAK, 0.25]]) {
+    // จบประโยคหรือจบวรรคสุดท้ายก่อนถึง fit คืน 0 ถ้าไม่มี
+    // share = มองย้อนไปได้ไกลแค่ไหน เทียบกับระยะ from ถึง fit
+    function phraseBreak(text, from, fit, sentenceShare, phraseShare) {
+      for (const [pattern, share] of [[SENTENCE_BREAK, sentenceShare], [PHRASE_BREAK, phraseShare]]) {
         const start = Math.max(from, fit - Math.round((fit - from) * share));
-        const match = [...text.slice(start, fit).matchAll(pattern)].pop();
-        if (match) return start + match.index + match[0].length;
+        const end = [...text.slice(start, fit).matchAll(pattern)]
+          .map(match => start + match.index + match[0].length)
+          .findLast(at => !ABBREVIATION.test(text.slice(Math.max(0, at - 20), at)));
+        if (end) return end;
       }
-      // ระหว่างคำ หรืออย่างน้อยไม่แยกสระและวรรณยุกต์ออกจากพยัญชนะ
+      return 0;
+    }
+
+    // ระหว่างคำ หรืออย่างน้อยไม่แยกสระและวรรณยุกต์ออกจากพยัญชนะ
+    function wordBreak(text, from, fit) {
       const start = Math.max(from, fit - 200);
       for (const granularity of typeof Intl.Segmenter === "function" ? ["word", "grapheme"] : []) {
         const segmenter = new Intl.Segmenter($("sourceLanguage").value, { granularity });
         const starts = [...segmenter.segment(text.slice(start, fit + 50))].map(s => start + s.index);
-        const best = starts.findLast(at => at > from && at <= fit);
+        const best = starts.findLast(at => at > from && at <= fit &&
+          !/^\s*[ๆฯ\p{Pe}\p{Pf}\p{Po}]/u.test(text.slice(at, at + 3)));
         if (best > fit - 100) return best;
       }
       return fit;
@@ -4786,7 +4816,7 @@ self.onmessage = async (event) => {
         }
         // จบข้อ/ขึ้นบรรทัดใหม่ที่อยู่ไกลจากท้ายหน้าเกินไป: ตัดในข้อความแทน (ยกเว้นกลางแถวของตาราง)
         if (fit > from && (!cut || fit - cut.at > (fit - from) * (cut.weak ? 0.3 : 0.5))) {
-          const at = textBreak(text, from, fit);
+          const at = phraseBreak(text, from, fit, 0.3, 0.25) || wordBreak(text, from, fit);
           const inText = stops.slice(nextStop).find(s => s.at === at) || points.cutAt(at);
           const { parentElement } = inText.node;
           if (!(parentElement.closest("tr")?.cells.length > 1)) cut = inText;
@@ -4961,7 +4991,7 @@ self.onmessage = async (event) => {
       footer.textContent = `— หน้า ${index + 1} / ${total} —`;
 
       sheet.append(flow, footer);
-      sheet._orig = flow.textContent;
+      blocks.forEach(el => { el._source = el.textContent; });   // ไว้ดูว่าถูกแปลแล้วหรือยัง
       sheet._i = blocks[0]._i ?? 0;           // บล็อกแรกของหน้า
       sheet._offset = blocks[0]._offset || 0;
       return sheet;
@@ -4984,6 +5014,7 @@ self.onmessage = async (event) => {
 
       // จำจุดที่กำลังอ่าน (และเสียงที่กำลังอ่าน) จากหน้าเดิม ก่อน element ทั้งหมดถูกแทนที่
       const reading = speechAnchor();
+      const paused = isPaused();
       const opening = pendingRestore;
       if (!opening) notePlace();
       const anchor = opening || place?.anchor;
@@ -5004,12 +5035,9 @@ self.onmessage = async (event) => {
       if (!$("findBar").hidden) searchDocument(true);
 
       paginateNote = "";
-      if (reading?.paused) {
-        // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
-        paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
-      } else if (reading) {
-        paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
-        playFrom(pageOfBlock(reading.block, reading.offset), reading.block);
+      if (reading) {
+        paginateNote = paused ? " · พักเสียงไว้ที่จุดเดิม" : " · อ่านออกเสียงต่อจากจุดเดิม";
+        playFrom(pageOfBlock(reading.block, reading.offset), reading, paused);
       }
 
       return total;
@@ -5029,9 +5057,7 @@ self.onmessage = async (event) => {
       updateNav();
       savePositionSoon();
 
-      if (scroll) {
-        pageElements[index].scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      if (scroll) pageElements[index].scrollIntoView({ block: "start" });
     }
 
     /* เปลี่ยนหน้าโดยผู้ใช้ (ปุ่ม/ลูกศร/ช่องเลขหน้า/ลิงก์ภายใน)
@@ -5045,20 +5071,21 @@ self.onmessage = async (event) => {
         return;
       }
 
-      const reading = !$("stopBtn").disabled || !!navReadTimer;
-      const paused = delayPaused || (speechSupported && speechSynthesis.paused);
+      const reading = !$("stopBtn").disabled;
+      const paused = isPaused();
 
       if (reading) {
         stopReading(); // ล้าง navReadTimer เดิมด้วย
         if (paused) {
           setStatus(`หยุดเสียงที่พักไว้ · หน้า ${index + 1} / ${pageElements.length}`);
         } else {
-          $("stopBtn").disabled = false;
+          speechPage = index;
+          $("pauseBtn").disabled = $("stopBtn").disabled = false;
           $("audioPanel").classList.add("playing");
           setStatus(`เตรียมอ่านหน้า ${index + 1}…`);
           navReadTimer = setTimeout(() => {
             navReadTimer = 0;
-            playFrom(currentPage);
+            playFrom(currentPage, null, held);
           }, 450);
         }
       }
@@ -5177,16 +5204,19 @@ self.onmessage = async (event) => {
       }
       if (!reveal) return;
       requestAnimationFrame(() => {
-        if (findRange !== range || !hit.block.isConnected) return;
-        const box = range.getBoundingClientRect();
-        const toolbar = $("readerTools").getBoundingClientRect();
-        const audio = $("audioPanel").getBoundingClientRect();
-        const top = Math.min(toolbar.height + 24, innerHeight / 3);
-        const bottom = innerHeight - audio.height - 24;
-        if (box.top < top || box.bottom > bottom) {
-          window.scrollBy({ top: box.top - (top + bottom - box.height) / 2, behavior: "instant" });
-        }
+        if (findRange === range && hit.block.isConnected) scrollToText(range, 0.5, "instant");
       });
+    }
+
+    // เลื่อนจอให้เห็นข้อความระหว่างแถบเครื่องมือกับแถบเสียง ถ้าเห็นอยู่แล้วไม่ต้องเลื่อน
+    // place = ตำแหน่งที่จะวาง 0 คือบนสุด 0.5 คือกลางจอ
+    function scrollToText(range, place, behavior = "auto") {
+      const box = range.getBoundingClientRect();
+      const top = Math.min($("readerTools").offsetHeight + 24, innerHeight / 3);
+      const bottom = innerHeight - $("audioPanel").offsetHeight - 24;
+      if (box.top >= top && box.bottom <= bottom) return false;
+      window.scrollBy({ top: box.top - top - (bottom - top - box.height) * place, behavior });
+      return true;
     }
 
     // refresh = ค้นคำเดิมในหน้าที่แบ่งใหม่ โดยไม่ย้ายผู้ใช้ออกจากจุดที่อ่านอยู่
@@ -5364,7 +5394,7 @@ self.onmessage = async (event) => {
       if (index < 0) return;
       goToPage(index, false);
       requestAnimationFrame(() =>
-        target.scrollIntoView({ behavior: "smooth", block: "center" }));
+        target.scrollIntoView({ block: "center" }));
     }
 
     async function renderDocument(name, html, note, request = fileRequest) {
@@ -5728,98 +5758,102 @@ self.onmessage = async (event) => {
     }
 
     // ตัดข้อความยาวเป็นท่อนสั้น ๆ กันเสียงค้าง/ถูกตัดกลางคัน
-    function splitSpeech(text, language, maxLength = 160) {
+    // เสียงเว้นช่วงระหว่างท่อน จึงตัดที่จบประโยคหรือจบวรรคก่อน ไม่ใช่กลางวลี
+    function splitSpeech(text) {
       text = text.replace(/\s+/g, " ").trim();
-      if (!text) return [];
-
-      let pieces;
-      if (typeof Intl.Segmenter === "function") {
-        let segmenter;
-        try {
-          segmenter = new Intl.Segmenter(language.replace(/_/g, "-"), { granularity: "word" });
-        } catch {
-          segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-        }
-        pieces = Array.from(segmenter.segment(text), s => s.segment);
-      } else {
-        pieces = text.split(/(\s+)/);
-      }
+      // อักษรจีน ญี่ปุ่น เกาหลี หนึ่งตัวใช้เวลาอ่านนานกว่ามาก
+      const dense = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
+      const maxLength = dense?.length > text.length / 3 ? 60 : 160;
 
       const chunks = [];
-      let current = "";
-
-      const flush = () => {
-        if (current.trim()) chunks.push(current.trim());
-        current = "";
-      };
-
-      for (const piece of pieces) {
-        if (piece.length > maxLength) {
-          flush();
-          const characters = Array.from(piece);
-          for (let i = 0; i < characters.length; i += maxLength) {
-            chunks.push(characters.slice(i, i + maxLength).join(""));
-          }
-          continue;
-        }
-
-        if ((current + piece).length > maxLength) flush();
-        current += piece;
-
-        if (/[.!?。！？]$/.test(piece) && current.length > maxLength / 2) {
-          flush();
-        }
+      while (text.length > maxLength) {
+        // ไม่มีจุดพักเลย: แบ่งให้ยาวเท่า ๆ กัน ไม่ให้เหลือคำเดียวเป็นท่อนสุดท้าย
+        const even = Math.ceil(text.length / Math.ceil(text.length / maxLength));
+        const end = phraseBreak(text, 0, maxLength, 0.75, 0.65) ||
+          wordBreak(text, 0, Math.min(maxLength, even + 10));
+        chunks.push(text.slice(0, end).trim());
+        text = text.slice(end).trim();
       }
-
-      flush();
+      if (text) chunks.push(text);
       return chunks;
     }
 
-    function setHighlight(element) {
-      if (highlighted === element) return;
+    // ช่วงใน DOM ของท่อนนั้น (from/to นับเฉพาะตัวอักษรที่ไม่ใช่ช่องว่าง)
+    function speechRange({ element, from, to }) {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let at = 0;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        for (let i = 0; i < node.length; i++) {
+          if (/\s/.test(node.data[i])) continue;
+          if (at === from) range.setStart(node, i);
+          if (++at < to) continue;
+          range.setEnd(node, i + 1);
+          return range;
+        }
+      }
+      return null;
+    }
 
-      if (highlighted) highlighted.classList.remove("speaking");
-      highlighted = element;
+    // เน้นท่อนที่กำลังอ่าน และเลื่อนจอตามถ้าผู้ใช้ไม่ได้กำลังเลื่อนดูที่อื่น
+    function setHighlight(item) {
+      const element = item?.element || null;
+      if (highlighted !== element) {
+        highlighted?.classList.remove("speaking");
+        element?.classList.add("speaking");
+        highlighted = element;
+      }
 
-      if (!element) return;
-      element.classList.add("speaking");
-
-      const rect = element.getBoundingClientRect();
-      if (rect.top < 100 || rect.bottom > window.innerHeight - 160) {
-        element.scrollIntoView({ behavior: "smooth", block: "center" });
+      const range = item && speechRange(item);
+      if (window.CSS?.highlights && window.Highlight) {
+        if (range) CSS.highlights.set("reader-speech", new Highlight(range));
+        else CSS.highlights.delete("reader-speech");
+      }
+      if (range && !held && Date.now() - userScrolledAt > 6000 && scrollToText(range, 0.2)) {
+        followingUntil = Date.now() + 1000;
       }
     }
 
+    const isTranslated = el => el.textContent !== el._source;
+    const hasTranslation = flow => [...flow.children].some(isTranslated);
+    const isWordy = el => (el.textContent.match(/\p{L}/gu) || []).length >= 30;
+
     // รอให้ Edge แปลหน้านี้เสร็จ (ถ้าเปิดการแปลอยู่) แล้วค่อยอ่านฉบับแปล
     async function waitForTranslation(pageIndex, session) {
+      const flow = pageElements[pageIndex]?.querySelector(".flow");
+      if (!flow || !translatedMode() || !isWordy(flow)) return;
+
+      // เคยรอจนหมดเวลา: กลับมารออีกเมื่อมีบางหน้าถูกแปลแล้ว
+      translationWatchActive ||= [...pagesHost.querySelectorAll(".flow")].some(hasTranslation);
       if (!translationWatchActive) return;
 
-      const page = pageElements[pageIndex];
-      if (!page || !translatedMode()) return;
-
-      const flow = page.querySelector(".flow");
-      const letters = (flow.textContent.match(/\p{L}/gu) || []).length;
-      if (letters < 30) return;
-
-      const changed = () => flow.textContent !== page._orig;
-
-      if (!changed()) {
-        setStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
-        const deadline = Date.now() + TRANSLATE_WAIT_MS;
-
-        while (!changed() && Date.now() < deadline) {
-          await sleep(250);
-          if (session !== speechSession) return;
-        }
-
-        if (!changed()) {
+      const deadline = Date.now() + TRANSLATE_WAIT_MS;
+      if (!hasTranslation(flow)) setStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
+      while (!hasTranslation(flow)) {
+        if (Date.now() > deadline) {
           // ไม่มีการแปลเกิดขึ้น — เลิกรอหน้าถัดไปเพื่อไม่เสียเวลา
           translationWatchActive = false;
           return;
         }
+        await sleep(250);
+        if (session !== speechSession) return;
       }
 
-      await sleep(500); // ให้ Edge แปลส่วนที่เหลือของหน้าให้จบ
+      // Edge แปลทีละส่วน: รอจนข้อความในหน้าหยุดเปลี่ยน
+      for (let before = ""; before !== flow.textContent && Date.now() < deadline;) {
+        before = flow.textContent;
+        await sleep(500);
+        if (session !== speechSession) return;
+      }
+    }
+
+    // ย่อหน้าที่ยังไม่ถูกแปลทั้งที่ส่วนอื่นของหน้าแปลแล้ว
+    // (ตัวแปลมักแปลส่วนที่เห็นบนจอก่อน ย่อหน้าที่เพิ่งเลื่อนมาถึงจึงได้ฉบับแปลช้ากว่า)
+    function awaitsTranslation({ element }) {
+      return translationWatchActive && blockMisses < 2 && translatedMode() &&
+        speechItems[speechIndex - 1]?.element !== element &&
+        !isTranslated(element) && isWordy(element);
     }
 
     /* ----- ควบคุมการอ่าน ----- */
@@ -5829,7 +5863,13 @@ self.onmessage = async (event) => {
       if (!speechSupported) return;
       if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.cancel();
+      held = false;
+      speechRetries = 0;
       $("pauseBtn").textContent = "⏸ พัก";
+    }
+
+    function isPaused() {
+      return held || delayPaused || (speechSupported && speechSynthesis.paused);
     }
 
     function stopReading() {
@@ -5860,13 +5900,19 @@ self.onmessage = async (event) => {
       $("nextBtn").disabled = true;
     }
 
+    // ตำแหน่งของท่อนในข้อความต้นฉบับ เทียบตามสัดส่วนเพราะฉบับแปลยาวไม่เท่ากัน
+    function sourceOffset({ element, from }) {
+      const letters = element.textContent.replace(/\s+/g, "").length || 1;
+      return (element._offset || 0) + Math.round(element._source.length * from / letters);
+    }
+
     // จุดที่กำลังอ่านออกเสียง (ใช้อ่านต่อหลังแบ่งหน้าใหม่) คืน null ถ้าไม่ได้อ่านอยู่
     function speechAnchor() {
       if ($("stopBtn").disabled) return null;
-      const paused = delayPaused || (speechSupported && speechSynthesis.paused);
-      if (highlighted) return { ...anchorOf(highlighted), paused };
+      const item = highlighted && speechItems[currentlySpeakingIndex];
+      if (item) return { ...anchorOf(item.element), offset: sourceOffset(item) };
       const page = pageElements[navReadTimer ? currentPage : pendingPage >= 0 ? pendingPage : speechPage];
-      return { block: page?._i ?? 0, offset: page?._offset || 0, snippet: "", paused };
+      return { block: page?._i ?? 0, offset: page?._offset || 0, snippet: "" };
     }
 
     function updateSpeechPos() {
@@ -5876,51 +5922,60 @@ self.onmessage = async (event) => {
         : "";
     }
 
-    // ดึงข้อความของหน้านั้น "ตอนที่จะอ่านจริง" เพื่อให้ได้ข้อความที่ Edge แปลแล้ว
-    function collectPageItems(pageIndex, language) {
+    // ดึงข้อความ "ตอนที่จะอ่านจริง" เพื่อให้ได้ข้อความที่ Edge แปลแล้ว
+    function collectItems(blocks) {
       const items = [];
-      const page = pageElements[pageIndex];
-      const flow = page ? page.querySelector(".flow") : null;
-      if (!flow) return items;
+      for (const element of blocks) {
+        if (element.classList.contains("source-marker")) continue;
 
-      for (const block of flow.children) {
-        if (block.classList.contains("source-marker")) continue;
-
+        const source = element.textContent;
+        let to = 0;
         // innerText รักษารอยต่อระหว่างช่องตาราง รายการ และบรรทัดที่คั่นด้วย <br>
-        for (const line of block.innerText.split(/\n+/)) {
-          for (const text of splitSpeech(line, language)) {
-            items.push({ text, pageIndex, element: block });
+        for (const line of element.innerText.split(/\n+/)) {
+          for (const text of splitSpeech(line)) {
+            const from = to;
+            to += text.replace(/\s+/g, "").length;
+            items.push({ text, element, source, from, to });
           }
         }
       }
-
       return items;
     }
 
-    async function startPage(session, pageIndex, from = "first") {
+    function readingStatus() {
+      const voice = resolveVoice();
+      return `กำลังอ่านออกเสียงหน้า ${speechPage + 1} ` +
+        `ด้วย ${voice ? voice.name : "เสียงเริ่มต้นของระบบ"}`;
+    }
+
+    // from = ตำแหน่ง (anchor) ที่จะเริ่ม, "last" = ท่อนสุดท้ายของหน้า, ไม่ระบุ = ต้นหน้า
+    async function startPage(session, pageIndex, from = null) {
       if (session !== speechSession) return;
       if (readingView || !pageElements.length) return;
 
       speechLoading = true;
       pendingPage = -1;
       speechPage = pageIndex;
-      if (currentPage !== pageIndex) showPage(pageIndex, false);
+      if (currentPage !== pageIndex) {
+        // หน้าใหม่: เลื่อนจอไปหาท่อนแรกเสมอ
+        showPage(pageIndex, !from);
+        userScrolledAt = 0;
+        followingUntil = Date.now() + 1000;
+      }
 
       await waitForTranslation(pageIndex, session);
       if (session !== speechSession) return;
 
       refreshAutoVoiceLabel(); // การแปลของ Edge อาจเปลี่ยนเสียงอัตโนมัติ
-      const voice = resolveVoice();
-      const lang = (voice && voice.lang) || spokenLanguage() || "th-TH";
-      speechItems = collectPageItems(pageIndex, lang);
-      if (typeof from === "number") {
-        // เริ่มจากบล็อกที่ระบุ (ใช้ตอนอ่านต่อหลังแบ่งหน้าใหม่)
-        const at = speechItems.findIndex(item => item.element._i >= from);
-        speechIndex = at >= 0 ? at : 0;
-      } else {
-        speechIndex = from === "last"
-          ? Math.max(0, speechItems.length - 1)
-          : 0;
+      speechItems = collectItems(pageElements[pageIndex].querySelector(".flow").children);
+      speechIndex = 0;
+      if (from === "last") {
+        speechIndex = Math.max(0, speechItems.length - 1);
+      } else if (from) {
+        const at = speechItems.findLastIndex(item =>
+          item.element._i === from.block && sourceOffset(item) <= (from.offset || 0) + 20);
+        speechIndex = Math.max(0, at >= 0 ? at
+          : speechItems.findIndex(item => item.element._i >= from.block));
       }
       currentlySpeakingIndex = -1;
       speechLoading = false;
@@ -5930,11 +5985,7 @@ self.onmessage = async (event) => {
         return;
       }
 
-      setStatus(
-        `กำลังอ่านออกเสียงหน้า ${pageIndex + 1} ` +
-        `ด้วย ${voice ? voice.name : "เสียงเริ่มต้นของระบบ"}`
-      );
-      updateSpeechPos();
+      if (!held) setStatus(readingStatus());
       speakNext(session);
     }
 
@@ -5991,22 +6042,53 @@ self.onmessage = async (event) => {
       $("pauseBtn").textContent = "⏸ พัก";
     }
 
-    function speakNext(session) {
+    // เตรียมท่อนที่จะอ่าน ถ้าย่อหน้านี้เพิ่งถูกแปลหลังเก็บข้อความไว้ ให้เก็บใหม่ตั้งแต่ต้นย่อหน้า
+    function focusItem() {
+      const { element, source } = speechItems[speechIndex];
+      if (element.textContent !== source) {
+        const blocks = [...element.parentElement.children];
+        const first = speechItems.findIndex(item => item.element === element);
+        speechItems.splice(first, Infinity, ...collectItems(blocks.slice(blocks.indexOf(element))));
+        speechIndex = first;
+      }
+      currentlySpeakingIndex = speechIndex;
+      setHighlight(speechItems[speechIndex]);
+      updateSpeechPos();
+    }
+
+    async function speakNext(session) {
       if (session !== speechSession) return;
+      clearTimeout(speechStepTimer);
 
       if (speechIndex >= speechItems.length) {
         advancePage(session);
         return;
       }
 
-      const item = speechItems[speechIndex++];
-      currentlySpeakingIndex = speechIndex - 1;
-
+      const id = ++utteranceId;
+      const stale = () => session !== speechSession || id !== utteranceId;
       if (currentPage !== speechPage) showPage(speechPage, false);
+      focusItem();
+
+      if (speechItems[speechIndex] && awaitsTranslation(speechItems[speechIndex])) {
+        const { element } = speechItems[speechIndex];
+        for (let i = 0; i < 10 && !isTranslated(element); i++) {
+          await sleep(200);
+          if (stale()) return;
+        }
+        blockMisses = isTranslated(element) ? 0 : blockMisses + 1;
+        focusItem();
+      }
+
+      if (held) return;   // กดพักไว้ก่อนเสียงจะเริ่ม: togglePause() จะเรียกอีกครั้ง
+      const item = speechItems[speechIndex++];
+      if (!item) {
+        advancePage(session);
+        return;
+      }
 
       const voice = resolveVoice();
       const utterance = new SpeechSynthesisUtterance(item.text);
-      const id = ++utteranceId;
 
       // ใช้ภาษาของเสียงที่เลือก (Premwadee = th-TH) เพื่อให้เครื่องยนต์เสียงถูกต้อง
       utterance.lang = (voice && voice.lang) || spokenLanguage() || "th-TH";
@@ -6014,17 +6096,26 @@ self.onmessage = async (event) => {
       utterance.rate = Number($("rateInput").value) || 0.9;
       utterance.pitch = 1;
 
-      setHighlight(item.element);
-      updateSpeechPos();
-
       utterance.onend = () => {
-        if (session !== speechSession || id !== utteranceId) return;
-        utteranceId++;
+        if (stale()) return;
         currentUtterance = null;
+        speechRetries = 0;
         speakNext(session);
       };
       utterance.onerror = event => {
-        if (session !== speechSession || id !== utteranceId) return;
+        if (stale()) return;
+        if (["network", "synthesis-failed"].includes(event.error) && speechRetries < 2) {
+          // เน็ตสะดุดชั่วครู่: ลองท่อนเดิมอีกครั้งก่อนเลิก
+          utteranceId++;
+          speechRetries++;
+          speechIndex = currentlySpeakingIndex;
+          setStatus("เสียงออนไลน์สะดุด กำลังลองใหม่…");
+          speechStepTimer = setTimeout(() => {
+            if (!held) setStatus(readingStatus());
+            speakNext(session);
+          }, 1500);
+          return;
+        }
         stopReading();
         if (["canceled", "interrupted"].includes(event.error)) {
           setStatus("ระบบหยุดการอ่านออกเสียงแล้ว");
@@ -6037,7 +6128,7 @@ self.onmessage = async (event) => {
       try {
         speechSynthesis.speak(utterance);
       } catch {
-        if (session !== speechSession || id !== utteranceId) return;
+        if (stale()) return;
         stopReading();
         setStatus("เริ่มอ่านออกเสียงไม่ได้ กรุณาลองเลือกเสียงอื่น", "error");
       }
@@ -6068,6 +6159,7 @@ self.onmessage = async (event) => {
     function queueSpeechStep(index) {
       const session = speechSession;
       clearTimeout(speechStepTimer);
+      userScrolledAt = 0;
       currentlySpeakingIndex = speechIndex = index;
       updateSpeechPos();
       speechStepTimer = setTimeout(() => speakNext(session), 30);
@@ -6169,23 +6261,30 @@ self.onmessage = async (event) => {
       queueSpeechStep(0);
     }
 
-    function playFrom(pageIndex, fromBlock) {
+    // from = ตำแหน่ง (anchor) ที่จะเริ่มในหน้านั้น, hold = เตรียมไว้แต่ยังไม่เริ่มเสียง
+    function playFrom(pageIndex, from = null, hold = false) {
       if (!speechSupported || readingView || !pageElements.length) return;
 
       stopReading();
       const session = speechSession;
+      blockMisses = 0;
+      if (hold) setHeld(true);
 
       $("audioPanel").classList.add("playing");
       ["pauseBtn", "stopBtn", "prevBtn", "nextBtn"].forEach(id => {
         $(id).disabled = false;
       });
 
-      startPage(session, pageIndex,
-        typeof fromBlock === "number" ? fromBlock : "first");
+      startPage(session, pageIndex, from);
+    }
+
+    function setHeld(value) {
+      held = value;
+      $("pauseBtn").textContent = held ? "▶ เล่นต่อ" : "⏸ พัก";
     }
 
     function togglePause() {
-      if (!speechSupported) return;
+      if (!speechSupported || $("stopBtn").disabled) return;
 
       // กำลังนับถอยหลังก่อนอ่านหน้าใหม่: พัก/เล่นต่อที่ตัวนับเวลา
       if (delayPending) {
@@ -6208,13 +6307,31 @@ self.onmessage = async (event) => {
       if (speechSynthesis.paused) {
         speechSynthesis.resume();
         $("pauseBtn").textContent = "⏸ พัก";
+        userScrolledAt = 0;
+        setHighlight(speechItems[currentlySpeakingIndex]);   // เลื่อนกลับมาหาท่อนที่ค้างไว้
       } else if (speechSynthesis.speaking || speechSynthesis.pending) {
-        speechSynthesis.pause();
-        $("pauseBtn").textContent = "▶ เล่นต่อ";
+        if (/Android/i.test(navigator.userAgent)) {
+          // pause() บน Android ทำงานเหมือน cancel(): หยุดเอง แล้วเล่นท่อนเดิมใหม่เมื่อกดเล่นต่อ
+          utteranceId++;
+          cancelSpeech();
+          speechIndex = currentlySpeakingIndex;
+          setHeld(true);
+        } else {
+          speechSynthesis.pause();
+          $("pauseBtn").textContent = "▶ เล่นต่อ";
+        }
+      } else {
+        // ยังไม่มีเสียงพูด (รอแปล กำลังเตรียมหน้า หรือเพิ่งเปลี่ยนหน้า)
+        setHeld(!held);
+        setStatus(held ? "พักไว้แล้ว · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ" : readingStatus());
+        userScrolledAt = 0;
+        if (!held && !speechLoading && !navReadTimer) speakNext(speechSession);
       }
     }
 
     /* ================= อีเวนต์ทั่วไป ================= */
+
+    let tabbing = false;   // ใช้ Tab ไล่ปุ่มอยู่ (ไม่ได้ใช้เมาส์หรือนิ้ว)
 
     function onKeydown(event) {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
@@ -6229,6 +6346,7 @@ self.onmessage = async (event) => {
         closeFind(true);
         return;
       }
+      if (event.key === "Tab") tabbing = true;
       const target = event.target;
       if (target instanceof HTMLElement &&
           (target.matches("input, select, textarea, [contenteditable]") ||
@@ -6283,12 +6401,15 @@ self.onmessage = async (event) => {
         return;
       }
 
-      if (event.key === " " && !event.repeat && speechSupported &&
-          (speechSynthesis.speaking || speechSynthesis.paused || delayPending)) {
+      // กำลังอ่านออกเสียง: Space คือพัก/เล่นต่อเสมอ ไม่เลื่อนหน้าจอ
+      // ยกเว้นผู้ที่ใช้ Tab เลือกปุ่มไว้ ให้ Space กดปุ่มนั้นตามปกติ
+      if (event.key === " " && !$("stopBtn").disabled &&
+          !(tabbing && target.closest?.("button, summary"))) {
         event.preventDefault();
-        togglePause();
+        if (!event.repeat) togglePause();
       }
     }
+
 
     let windowWidth = window.innerWidth;
 
@@ -6601,7 +6722,11 @@ self.onmessage = async (event) => {
         updateVoiceHint();
       });
 
-      $("playBtn").addEventListener("click", () => playFrom(currentPage));
+      $("playBtn").addEventListener("click", () => {
+        // เลื่อนลงมากลางหน้าแล้ว: เริ่มจากย่อหน้าแรกที่เห็น ไม่ย้อนไปอ่านต้นหน้า
+        const el = firstVisible();
+        playFrom(currentPage, el && anchorOf(el));
+      });
       $("pauseBtn").addEventListener("click", togglePause);
       $("stopBtn").addEventListener("click", () => {
         stopReading();
@@ -6637,9 +6762,11 @@ self.onmessage = async (event) => {
 
       // คีย์บอร์ด / resize / ปิดหน้า
       document.addEventListener("keydown", onKeydown);
+      document.addEventListener("pointerdown", () => { tabbing = false; });
       window.addEventListener("resize", onResize);
       window.addEventListener("scroll", () => {
         if (!sourceHtml) return;
+        if (Date.now() > followingUntil) userScrolledAt = Date.now();
         notePlace();
         savePositionSoon();
       }, { passive: true });
