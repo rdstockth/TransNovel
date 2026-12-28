@@ -54,7 +54,7 @@ try {
     --accent-soft: #ecebff;
     --guide: #ccd3e4;
     --highlight: #ffee9d;
-    --danger: #d64550;
+    --danger: #c53440;
     --drop-border: #b9b0f2;
     --shadow-sm: 0 4px 14px rgb(24 31 66 / 8%);
     --shadow-lg: 0 18px 50px rgb(24 31 66 / 13%);
@@ -535,8 +535,17 @@ try {
   }
   .flow img { max-width: 100%; max-height: 900px; height: auto; border-radius: 8px; }
   .flow a { color: var(--accent); }
-  .flow table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+  /* ตารางกว้างเกินหน้าให้เลื่อนดูในตาราง ดีกว่าบีบช่องจนคำและตัวเลขขาดกลาง */
+  .flow table {
+    display: block;
+    max-width: 100%;
+    margin: 0 0 1em;
+    overflow-x: auto;
+    overflow-wrap: break-word;
+    border-collapse: collapse;
+  }
   .flow td, .flow th { border: 1px solid var(--border); padding: 6px 9px; }
+  .flow :is(td, th) > :last-child { margin-bottom: 0; }
 
   .flow .source-marker {
     margin: 1.8em 0 1.2em;
@@ -711,6 +720,26 @@ try {
   }
   .shortcut-list dd { margin: 0; }
 
+  /* ---------- ข้อผิดพลาดที่ต้องเห็นแม้กำลังอ่านอยู่กลางหน้า ---------- */
+  .toast {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    z-index: 60;
+    width: max-content;
+    max-width: min(560px, calc(100vw - 28px));
+    padding: 12px 18px;
+    border-radius: 12px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-50%);
+  }
+  html.dark .toast { color: #2a0a0d; }
+
   /* ---------- เต็มจอ ---------- */
   body.is-fullscreen .sidebar { display: none; }
   body.is-fullscreen .app { grid-template-columns: minmax(0, 1fr); }
@@ -813,7 +842,7 @@ try {
 
         <label id="dropzone" class="dropzone" for="fileInput" tabindex="0">
           <span class="drop-icon" aria-hidden="true">⇪</span>
-          <strong>เลือกไฟล์ หรือลากมาวาง</strong>
+          <strong id="dropTitle">เลือกไฟล์ หรือลากมาวาง</strong>
           <small>รองรับ PDF สแกนด้วย OCR</small>
           <span class="file-badges" aria-hidden="true">
             <span>DOCX</span><span>PDF</span><span>OCR</span>
@@ -838,9 +867,9 @@ try {
           <div class="setting">
             <label for="fontValue">ขนาดตัวอักษร</label>
             <div class="stepper">
-              <button id="smallerBtn" type="button" aria-label="ลดขนาดตัวอักษร">−</button>
+              <button id="smallerBtn" class="secondary" type="button" aria-label="ลดขนาดตัวอักษร">−</button>
               <output id="fontValue">17px</output>
-              <button id="largerBtn" type="button" aria-label="เพิ่มขนาดตัวอักษร">+</button>
+              <button id="largerBtn" class="secondary" type="button" aria-label="เพิ่มขนาดตัวอักษร">+</button>
             </div>
           </div>
 
@@ -1136,6 +1165,8 @@ try {
       </section>
     </main>
   </div>
+
+  <div id="toast" class="toast" lang="th" hidden aria-hidden="true"></div>
 
   <!-- ================= ไดอะล็อก ================= -->
   <dialog id="passwordDialog" lang="th">
@@ -2695,10 +2726,23 @@ self.onmessage = async (event) => {
 
     /* ================= ข้อความสถานะ & ความคืบหน้า ================= */
 
+    let toastTimer = 0;
+
     function setStatus(text, tone = "") {
-      const status = $("status");
+      const status = $("status"), toast = $("toast");
       status.textContent = text;
       status.classList.toggle("error", tone === "error");
+
+      clearTimeout(toastTimer);
+      toast.hidden = true;
+      if (tone !== "error") return;
+
+      // บรรทัดสถานะอยู่ต้นหน้า ถ้าเลื่อนอ่านอยู่จะไม่เห็นข้อผิดพลาด
+      const { top, bottom } = status.getBoundingClientRect();
+      if (top >= 0 && bottom <= window.innerHeight) return;
+      toast.textContent = text;
+      toast.hidden = false;
+      toastTimer = setTimeout(() => { toast.hidden = true; }, 8000);
     }
 
     function setProgress(fraction, title, detail = "") {
@@ -2709,11 +2753,14 @@ self.onmessage = async (event) => {
         (detail ? detail + " · " : "") + percent + "%";
       $("progressBar").style.width = percent + "%";
       $("progressTrack").setAttribute("aria-valuenow", String(percent));
+      // แสดงที่ช่องเลือกไฟล์ด้วย เพราะแผงความคืบหน้าอาจอยู่นอกจอ (มือถือ หรือกำลังอ่านไฟล์เดิม)
+      $("dropTitle").textContent = `กำลังเปิดไฟล์ ${percent}%`;
     }
 
     function hideProgress() {
       $("progressPanel").hidden = true;
       $("progressBar").style.width = "0%";
+      $("dropTitle").textContent = "เลือกไฟล์ หรือลากมาวาง";
     }
 
     function abortError() {
@@ -2789,7 +2836,14 @@ self.onmessage = async (event) => {
       if (count(/[\u3040-\u30FF]/g) / letters > 0.1) return "ja";
       if (count(/[\uAC00-\uD7AF]/g) / letters > 0.3) return "ko";
       if (count(/[\u4E00-\u9FFF]/g) / letters > 0.3) return "zh-CN";
-      return null;
+
+      // อักษรละติน: นับคำที่ใช้บ่อยที่สุดของแต่ละภาษา
+      const [best, second] = [
+        ["en", count(/\b(?:the|and|of|that|with|was|you|for)\b/gi)],
+        ["fr", count(/\b(?:les|des|une|dans|pas|avec|est|et)\b/gi)],
+        ["de", count(/\b(?:der|und|das|nicht|ein|mit|ist|sich)\b/gi)]
+      ].sort((a, b) => b[1] - a[1]);
+      return best[1] >= 5 && best[1] > second[1] * 2 ? best[0] : null;
     }
 
     function blockToHtml(block) {
@@ -4605,11 +4659,12 @@ self.onmessage = async (event) => {
       if (el) window.scrollBy({ top: el.getBoundingClientRect().top - place.top, behavior: "instant" });
     }
 
-    // เลื่อนไปยังตำแหน่งนั้นในเนื้อหาที่แสดงอยู่ หรือบนสุดถ้าเป็นต้นหน้า
+    // เลื่อนไปยังตำแหน่งนั้นในเนื้อหาที่แสดงอยู่ หรือต้นพื้นที่อ่านถ้าเป็นต้นหน้า
     function revealAnchor(anchor) {
       const target = anchor && shownElement(anchor);
       if (!target?.previousElementSibling) {
-        window.scrollTo({ top: 0, behavior: "instant" });
+        // จอแคบมีช่องเลือกไฟล์อยู่ด้านบน จึงเลื่อนผ่านไปที่เอกสาร
+        window.scrollTo({ top: document.querySelector(".main").offsetTop, behavior: "instant" });
         return;
       }
       for (let round = 0; round < 2; round++) {   // แถบเครื่องมือเริ่มลอยหลังรอบแรก จึงปรับอีกรอบ
@@ -5228,9 +5283,10 @@ self.onmessage = async (event) => {
       const previous = findIndex;
       findIndex = -1;
       findResults = [];
-      const query = $("findText").value.trim();
+      const query = normalizeThai($("findText").value.trim());
       if (query) {
-        const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+        const pattern = new RegExp(
+          query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "giu");
         const flows = readingView ? [$("readerBody")] : pageElements.map(p => p.querySelector(".flow"));
         flows.forEach((flow, page) => {
           for (const block of flow.children) {
@@ -5829,7 +5885,7 @@ self.onmessage = async (event) => {
       if (!translationWatchActive) return;
 
       const deadline = Date.now() + TRANSLATE_WAIT_MS;
-      if (!hasTranslation(flow)) setStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
+      if (!hasTranslation(flow)) setSpeechStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
       while (!hasTranslation(flow)) {
         if (Date.now() > deadline) {
           // ไม่มีการแปลเกิดขึ้น — เลิกรอหน้าถัดไปเพื่อไม่เสียเวลา
@@ -5913,6 +5969,12 @@ self.onmessage = async (event) => {
       if (item) return { ...anchorOf(item.element), offset: sourceOffset(item) };
       const page = pageElements[navReadTimer ? currentPage : pendingPage >= 0 ? pendingPage : speechPage];
       return { block: page?._i ?? 0, offset: page?._offset || 0, snippet: "" };
+    }
+
+    // ข้อความระหว่างที่ยังไม่มีเสียง แสดงที่แถบเสียงด้วยเพราะเห็นเสมอ
+    function setSpeechStatus(text) {
+      setStatus(text);
+      $("speechPos").textContent = text;
     }
 
     function updateSpeechPos() {
@@ -6016,7 +6078,7 @@ self.onmessage = async (event) => {
 
       speechLoading = true;
       showPage(next);
-      setStatus(
+      setSpeechStatus(
         `เลื่อนไปหน้า ${next + 1} แล้ว · จะเริ่มอ่านต่อใน ${delay / 1000} วินาที ` +
         `(กด «⏭ ข้าม» เพื่ออ่านทันที)`
       );
@@ -6109,7 +6171,7 @@ self.onmessage = async (event) => {
           utteranceId++;
           speechRetries++;
           speechIndex = currentlySpeakingIndex;
-          setStatus("เสียงออนไลน์สะดุด กำลังลองใหม่…");
+          setSpeechStatus("เสียงออนไลน์สะดุด กำลังลองใหม่…");
           speechStepTimer = setTimeout(() => {
             if (!held) setStatus(readingStatus());
             speakNext(session);
@@ -6292,14 +6354,14 @@ self.onmessage = async (event) => {
           delayPaused = false;
           scheduleDelay(speechSession, pendingPage, delayRemaining);
           $("pauseBtn").textContent = "⏸ พัก";
-          setStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
+          setSpeechStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
             `${Math.ceil(delayRemaining / 1000)} วินาที`);
         } else {
           clearTimeout(pageDelayTimer);
           delayRemaining = Math.max(0, delayDeadline - Date.now());
           delayPaused = true;
           $("pauseBtn").textContent = "▶ เล่นต่อ";
-          setStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
+          setSpeechStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
         }
         return;
       }
@@ -6323,7 +6385,7 @@ self.onmessage = async (event) => {
       } else {
         // ยังไม่มีเสียงพูด (รอแปล กำลังเตรียมหน้า หรือเพิ่งเปลี่ยนหน้า)
         setHeld(!held);
-        setStatus(held ? "พักไว้แล้ว · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ" : readingStatus());
+        setSpeechStatus(held ? "พักไว้แล้ว · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ" : readingStatus());
         userScrolledAt = 0;
         if (!held && !speechLoading && !navReadTimer) speakNext(speechSession);
       }
