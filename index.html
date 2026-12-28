@@ -479,6 +479,7 @@ try {
     scroll-margin-top: 102px;
   }
   .sheet:not([hidden]) { animation: pageIn .28s ease; }
+  .pages.steady .sheet { animation: none; }   /* แบ่งหน้าใหม่: ไม่ให้หน้าที่อ่านอยู่กะพริบ */
   @keyframes pageIn {
     from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: none; }
@@ -525,6 +526,7 @@ try {
   .flow p { margin: 0 0 1em; }
   .flow ul, .flow ol { margin: 0 0 1em; padding-inline-start: 1.6em; }
   .flow li { margin-bottom: .3em; }
+  .flow li.continued { list-style: none; }   /* ข้อที่ต่อมาจากหน้าก่อน */
   .flow blockquote {
     margin: 0 0 1em;
     padding: .4em 1em;
@@ -2633,7 +2635,6 @@ self.onmessage = async (event) => {
     let pageElements = [];
     let docBlocks = [];
     let docBlocksDirty = true;
-    let pageFirstBlock = [];
     let paginationDirty = false;
     let readingView = false;
 
@@ -2661,10 +2662,11 @@ self.onmessage = async (event) => {
     let renderTimer = 0;
     let paginateToken = 0;
     let docBlocksToken = 0;
-    let paginateResume = null;  // { block, paused } อ่านต่อหลังแบ่งหน้าใหม่
     let paginateNote = "";      // ข้อความเสริมจาก paginate() ล่าสุด
+    let lateAssets = false;     // ฟอนต์หรือรูปของเอกสารนี้มาช้า และจะแบ่งหน้าใหม่ให้เองแล้ว
     let docSnippets = [];       // ข้อความต้นฉบับย่อของแต่ละบล็อก (ใช้หาตำแหน่งเดิม)
     let pendingRestore = null;  // ตำแหน่งที่จะกลับไปเมื่อแบ่งหน้าครั้งแรก (เปิดในมุมมองต่อเนื่อง)
+    let place = null;           // { anchor, top } ย่อหน้าที่กำลังอ่านและตำแหน่งบนจอล่าสุด
     let savePosTimer = 0;
     let lastLayoutWidth = 0;
     let highlighted = null;
@@ -2864,7 +2866,9 @@ self.onmessage = async (event) => {
       const next = Math.min(26, Math.max(13, fontSize + delta));
       if (next === fontSize) return;
       fontSize = next;
+      notePlace();
       applyFontSize();
+      restorePlace();
       saveSettings();
       scheduleRepaginate();
     }
@@ -2876,7 +2880,7 @@ self.onmessage = async (event) => {
       clearTimeout(renderTimer);
       renderTimer = setTimeout(async () => {
         if (!sourceHtml || readingView) return;
-        const count = await paginate(currentPage, currentAnchor());
+        const count = await paginate();
         if (count) {
           setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
         }
@@ -4437,20 +4441,31 @@ self.onmessage = async (event) => {
 
     /* ================= การแบ่งหน้า ================= */
 
-    // รอรูปภาพและฟอนต์โหลดเสร็จ (มีเวลาจำกัดกันค้าง)
-    function waitAssets(container) {
-      const images = Array.from(container.querySelectorAll("img"));
-      const loads = Promise.all(images.map(img =>
-        img.complete ? Promise.resolve() : new Promise(resolve => {
+    // โหลดฟอนต์ของเนื้อหาให้ครบทุกตัวอักษรที่เอกสารใช้
+    function loadDocFonts(text) {
+      if (!document.fonts?.load) return Promise.resolve();
+      const family = getComputedStyle(document.documentElement).getPropertyValue("--font-doc");
+      const letters = [...new Set(text)].join("");
+      return Promise.all([400, 700].map(weight =>
+        document.fonts.load(`${weight} 16px ${family}`, letters))).catch(() => {});
+    }
+
+    // รอรูปภาพและฟอนต์ก่อนวัดความสูงของหน้า (มีเวลาจำกัดกันค้าง)
+    async function waitAssets(container) {
+      const source = sourceHtml;
+      const images = [...container.querySelectorAll("img")].filter(img => !img.complete);
+      const assets = Promise.all([
+        loadDocFonts(container.textContent),
+        ...images.map(img => new Promise(resolve => {
           img.addEventListener("load", resolve, { once: true });
           img.addEventListener("error", resolve, { once: true });
-        })
-      ));
-      const fonts = ("fonts" in document)
-        ? Promise.race([document.fonts.ready, sleep(2000)])
-        : Promise.resolve();
+        }))
+      ]).then(() => true);
 
-      return Promise.race([Promise.all([loads, fonts]), sleep(5000)]);
+      if (await Promise.race([assets, sleep(4000)]) || lateAssets) return;
+      // เน็ตช้า: แสดงด้วยฟอนต์สำรองไปก่อน แล้วแบ่งหน้าใหม่ครั้งเดียวเมื่อโหลดครบ
+      lateAssets = true;
+      assets.then(() => { if (source === sourceHtml) scheduleRepaginate(true); });
     }
 
     // สร้างรายการบล็อกของเอกสาร (รอ asset ก่อน เพื่อให้วัดขนาดแม่นยำ)
@@ -4489,29 +4504,45 @@ self.onmessage = async (event) => {
     }
 
     /* ----- ตำแหน่งการอ่าน -----
-       ใช้ "บล็อกแรกของหน้า" แทนเลขหน้า เพราะเลขหน้าเปลี่ยนเมื่อแบ่งหน้าใหม่
-       เก็บข้อความย่อของบล็อกไว้ด้วย เผื่อจำนวนบล็อกเปลี่ยน (เช่น ประมวลผลใหม่
-       ด้วยตัวเลือกต่างกัน) จะได้หาบล็อกเดิมเจอ */
-    function currentAnchor() {
-      if (readingView && !$("readerArticle").hidden) {
-        const items = $("readerBody").children;
-        // หาบล็อกแรกที่ยังเห็นอยู่ โดยไม่วัดทุกย่อหน้าของหนังสือ
-        const toolbarBottom = $("readerTools").getBoundingClientRect().bottom;
-        let lo = 0, hi = items.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (items[mid].getBoundingClientRect().bottom <= Math.max(0, toolbarBottom)) lo = mid + 1;
-          else hi = mid;
-        }
-        const item = items[Math.min(lo, items.length - 1)];
-        const block = item?._i;
-        if (typeof block === "number") {
-          return { block, offset: item._offset || 0, snippet: docSnippets[block] || "" };
-        }
+       ใช้บล็อกที่กำลังอ่านแทนเลขหน้า เพราะเลขหน้าเปลี่ยนเมื่อแบ่งหน้าใหม่
+       block = ลำดับบล็อก, offset = ตำแหน่งในข้อความของบล็อกที่ยาวจนถูกแบ่งหลายหน้า
+       snippet = ข้อความต้นบล็อก เผื่อจำนวนบล็อกเปลี่ยน (เช่น ประมวลผลใหม่ด้วย
+       ตัวเลือกต่างกัน) จะได้หาบล็อกเดิมเจอ */
+    function anchorOf(el) {
+      return { block: el._i, offset: el._offset || 0, snippet: docSnippets[el._i] || "" };
+    }
+
+    // เนื้อหาที่แสดงอยู่ตอนนี้: หน้าปัจจุบัน หรือบทความในมุมมองต่อเนื่อง
+    function shownFlow() {
+      if (!readingView) return pageElements[currentPage]?.querySelector(".flow");
+      return $("readerArticle").hidden ? null : $("readerBody");
+    }
+
+    // ขอบล่างของแถบเครื่องมือที่ลอยบังเนื้อหา
+    function toolbarBottom() {
+      return Math.max(0, $("readerTools").getBoundingClientRect().bottom);
+    }
+
+    // ย่อหน้าที่กำลังอ่านออกเสียง หรือย่อหน้าแรกที่ยังเห็นบนจอ
+    function currentElement() {
+      const flow = shownFlow();
+      if (!flow || typeof flow.firstElementChild?._i !== "number") return null;
+      if (highlighted && highlighted.parentElement === flow) return highlighted;
+
+      // ค้นแบบแบ่งครึ่ง ไม่ต้องวัดทุกย่อหน้าของหนังสือ
+      const edge = toolbarBottom();
+      let lo = 0, hi = flow.children.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (flow.children[mid].getBoundingClientRect().bottom <= edge) lo = mid + 1;
+        else hi = mid;
       }
-      if (!pageFirstBlock.length) return pendingRestore;
-      const block = pageFirstBlock[Math.min(currentPage, pageFirstBlock.length - 1)];
-      return { block, offset: pageElements[currentPage]?._offset || 0, snippet: docSnippets[block] || "" };
+      return flow.children[lo];
+    }
+
+    function currentAnchor() {
+      const el = currentElement();
+      return el ? anchorOf(el) : pendingRestore;
     }
 
     function resolveAnchor(anchor) {
@@ -4531,21 +4562,52 @@ self.onmessage = async (event) => {
 
     // หน้าสุดท้ายที่บล็อกแรกไม่เกิน block = หน้าที่มีบล็อกนั้น
     function pageOfBlock(block, offset = 0) {
-      let page = 0;
-      for (let p = 0; p < pageFirstBlock.length; p++) {
-        if (pageFirstBlock[p] > block ||
-            (pageFirstBlock[p] === block && pageElements[p]._offset > offset)) break;
-        page = p;
-      }
-      return page;
+      const page = pageElements.findIndex(sheet =>
+        sheet._i > block || (sheet._i === block && sheet._offset > offset));
+      return page < 0 ? pageElements.length - 1 : Math.max(0, page - 1);
     }
 
-    /* ----- จำหน้าที่อ่านค้างของแต่ละไฟล์ (localStorage) ----- */
+    // หา element ของตำแหน่งนั้นในเนื้อหาที่แสดงอยู่
+    function shownElement(anchor) {
+      const block = resolveAnchor(anchor);
+      const blocks = [...(shownFlow()?.children || [])];
+      return blocks.findLast(el => el._i === block && (el._offset || 0) <= (anchor.offset || 0)) ||
+        blocks.find(el => el._i >= block);
+    }
+
+    // จำย่อหน้าที่กำลังอ่านกับตำแหน่งบนจอ แล้วเลื่อนกลับให้ตรงเดิมหลังข้อความขยับ
+    function notePlace() {
+      const el = currentElement();
+      place = el ? { anchor: anchorOf(el), top: el.getBoundingClientRect().top } : null;
+    }
+
+    function restorePlace() {
+      const el = place && shownElement(place.anchor);
+      if (el) window.scrollBy({ top: el.getBoundingClientRect().top - place.top, behavior: "instant" });
+    }
+
+    // เลื่อนไปยังตำแหน่งนั้นในเนื้อหาที่แสดงอยู่ หรือบนสุดถ้าเป็นต้นหน้า
+    function revealAnchor(anchor) {
+      const target = anchor && shownElement(anchor);
+      if (!target?.previousElementSibling) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+        return;
+      }
+      for (let round = 0; round < 2; round++) {   // แถบเครื่องมือเริ่มลอยหลังรอบแรก จึงปรับอีกรอบ
+        window.scrollBy({
+          top: target.getBoundingClientRect().top - toolbarBottom() - 12,
+          behavior: "instant"
+        });
+      }
+    }
+
+    /* ----- จำตำแหน่งที่อ่านค้างของแต่ละไฟล์ (localStorage) ----- */
     const POS_KEY = "aun-sabai-pos-v1";
     const POS_MAX_FILES = 30;
 
+    // ไม่ใช้วันที่แก้ไข เพราะไฟล์ที่ดาวน์โหลดใหม่หรือเปิดจากมือถือวันที่เปลี่ยนทุกครั้ง
     function fileKey(file) {
-      return file ? `${file.name}|${file.size}|${file.lastModified}` : "";
+      return file ? `${file.name}|${file.size}` : "";
     }
 
     function loadPositions() {
@@ -4555,7 +4617,13 @@ self.onmessage = async (event) => {
 
     function savedAnchorFor(file) {
       if (!$("rememberPos").checked || !file) return null;
-      const entry = loadPositions()[fileKey(file)];
+      const all = loadPositions();
+      const key = fileKey(file);
+      // รุ่นก่อนต่อท้ายชื่อด้วย "|วันที่แก้ไข"
+      const [entry] = Object.keys(all)
+        .filter(k => k === key || k.startsWith(key + "|"))
+        .map(k => all[k])
+        .sort((a, b) => (b.t || 0) - (a.t || 0));
       return entry && typeof entry.block === "number" ? entry : null;
     }
 
@@ -4593,207 +4661,355 @@ self.onmessage = async (event) => {
       return (size || 17) * (lh || 1.75) * (lines || 50);
     }
 
-    // จุดตัดที่ไม่แยกสระหรือวรรณยุกต์ ใช้ตำแหน่งในย่อหน้าต้นฉบับสำหรับเปิดอ่านต่อ
-    function paragraphBreaks(text) {
-      const ends = [];
-      if (typeof Intl.Segmenter === "function") {
-        const words = new Intl.Segmenter($("sourceLanguage").value, { granularity: "word" });
-        const glyphs = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-        for (const word of words.segment(text)) {
-          if (word.segment.length > 120) {
-            for (const part of glyphs.segment(word.segment)) {
-              ends.push(word.index + part.index + part.segment.length);
-            }
-          } else ends.push(word.index + word.segment.length);
-        }
-      } else {
-        for (const match of text.matchAll(/.\p{M}*/gsu)) ends.push(match.index + match[0].length);
-      }
-      return ends;
+    /* ----- แบ่งบล็อกที่สูงเกินหนึ่งหน้า -----
+       Edge แปลและเสียงอ่านทำงานทีละบล็อก จึงตัดที่จบข้อ จบประโยค หรือวรรคก่อน
+       จุดตัด = { node, index } ใน DOM, at = ตำแหน่งในข้อความ, y() = ความสูงที่ตัด */
+    const SENTENCE_BREAK = /[.!?…]["'”’)\]]*\s+|[。！？…][」』”’）]*/g;
+    const PHRASE_BREAK = /[,;:—]\s+|[、，；：]|[\u0E00-\u0E7F]\s+(?=[\u0E01-\u0E2E\u0E40-\u0E44“"‘(])/g;
+
+    // จุดตัดตามโครงสร้าง: ก่อนข้อของรายการ แถวของตาราง ย่อหน้าย่อย รูปใหญ่ และหลัง <br>
+    function structureStops(block) {
+      const stops = [];
+      let at = 0;
+      const visit = parent => {
+        let merged = 0;   // แถวที่ rowspan คลุมถึง ห้ามตัดคั่น
+        [...parent.childNodes].forEach((child, index) => {
+          if (child.nodeType === Node.TEXT_NODE) at += child.length;
+          if (child.nodeType !== Node.ELEMENT_NODE) return;
+
+          const isRow = child.tagName === "TR";
+          if (child.tagName === "BR") {
+            stops.push({ node: parent, index: index + 1, at, weak: true,
+              y: () => child.getBoundingClientRect().bottom });
+          } else if (index && index >= merged &&
+              (child.matches("li,tr,p,h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,pre,div") ||
+               (child.tagName === "IMG" && child.offsetHeight > 200))) {
+            stops.push({ node: parent, index, at, y: () => child.getBoundingClientRect().top });
+          }
+
+          if (isRow) merged = Math.max(merged, ...[...child.cells].map(cell => index + cell.rowSpan));
+          if (isRow && child.cells.length > 1) at += child.textContent.length;   // ไม่ตัดกลางแถว
+          else visit(child);
+        });
+      };
+      visit(block);
+      return stops;
     }
 
-    async function paginate(fromPage = 0, anchor = null) {
-      if (!sourceHtml) return 0;
-
-      const token = ++paginateToken;
-      pendingRestore = anchor;
-      docBlocksDirty = true;
-
-      // กำลังอ่านออกเสียงอยู่: element เดิมจะถูกแทนที่ทั้งหมด
-      // จึงจำบล็อกที่กำลังอ่าน แล้วหยุดไว้ก่อน เพื่ออ่านต่อจากจุดเดิมหลังแบ่งหน้าใหม่
-      // (เก็บไว้ในตัวแปรระดับโมดูล เผื่อ paginate รอบนี้ถูกรอบใหม่แทรก)
-      paginateNote = "";
-      if (!$("stopBtn").disabled) {
-        let block;
-        if (highlighted && typeof highlighted._i === "number") {
-          block = highlighted._i;
-        } else {
-          const page = navReadTimer ? currentPage : (pendingPage >= 0 ? pendingPage : speechPage);
-          block = pageFirstBlock[page] ?? 0;
+    // ตำแหน่งใน DOM ของตัวอักษรที่ at และกรอบบนจอของตัวอักษรก่อนหน้า
+    function textPoints(block) {
+      const text = block.textContent;
+      const nodes = [];
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let at = 0; walker.nextNode(); at += walker.currentNode.length) {
+        if (walker.currentNode.length) nodes.push({ node: walker.currentNode, at });
+      }
+      const find = at => {
+        let lo = 0, hi = nodes.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (nodes[mid].at <= at) lo = mid;
+          else hi = mid - 1;
         }
-        paginateResume = {
-          block,
-          offset: highlighted?._offset ?? pageElements[currentPage]?._offset ?? 0,
-          paused: delayPaused || (speechSupported && speechSynthesis.paused)
-        };
-        stopReading();
+        return nodes[lo];
+      };
+      const range = document.createRange();
+
+      return {
+        rectBefore(at) {
+          // ช่องว่างท้ายบรรทัดไม่มีกรอบของตัวเอง ใช้ตัวอักษรก่อนหน้าแทน
+          let last = at - 1;
+          while (last > 0 && /[ \t\r\n\f]/.test(text[last])) last--;
+          for (let k = last; k >= 0 && k > last - 50; k--) {
+            const { node, at: start } = find(k);
+            range.setStart(node, k - start);
+            range.setEnd(node, k - start + 1);
+            const rect = range.getClientRects()[0];
+            if (rect?.height) return rect;
+          }
+          return block.getClientRects()[0];
+        },
+        cutAt(at) {
+          let { node, at: start } = find(at);
+          let index = at - start;
+          if (!index) {   // ต้น <b>/<a>: ตัดก่อนแท็ก ไม่ให้เหลือแท็กเปล่า
+            while (!node.previousSibling && node.parentNode !== block) node = node.parentNode;
+            index = [...node.parentNode.childNodes].indexOf(node);
+            node = node.parentNode;
+          }
+          return { node, index, at, y: () => this.rectBefore(at)?.top ?? 0 };
+        }
+      };
+    }
+
+    // จุดตัดในข้อความที่ดีที่สุดระหว่าง from ถึง fit (ตัวอักษรสุดท้ายที่ยังอยู่ในหน้า)
+    function textBreak(text, from, fit) {
+      for (const [pattern, share] of [[SENTENCE_BREAK, 0.3], [PHRASE_BREAK, 0.25]]) {
+        const start = Math.max(from, fit - Math.round((fit - from) * share));
+        const match = [...text.slice(start, fit).matchAll(pattern)].pop();
+        if (match) return start + match.index + match[0].length;
+      }
+      // ระหว่างคำ หรืออย่างน้อยไม่แยกสระและวรรณยุกต์ออกจากพยัญชนะ
+      const start = Math.max(from, fit - 200);
+      for (const granularity of typeof Intl.Segmenter === "function" ? ["word", "grapheme"] : []) {
+        const segmenter = new Intl.Segmenter($("sourceLanguage").value, { granularity });
+        const starts = [...segmenter.segment(text.slice(start, fit + 50))].map(s => start + s.index);
+        const best = starts.findLast(at => at > from && at <= fit);
+        if (best > fit - 100) return best;
+      }
+      return fit;
+    }
+
+    /* room = ความสูงที่เหลือในหน้าปัจจุบัน limit = ความสูงของหน้าเต็ม
+       วัดจากบล็อกที่จัดวางจริงครั้งเดียว คืนส่วนต่าง ๆ ตามลำดับ */
+    function splitBlock(block, room, limit) {
+      const text = block.textContent;
+      const points = textPoints(block);
+      const stops = structureStops(block);
+      const { top, bottom } = block.getBoundingClientRect();
+      const cuts = [{ node: block, index: 0, at: 0 }];
+      let from = 0, nextStop = 0, pageEnd = top + room;
+
+      while (bottom > pageEnd) {
+        let stop = nextStop - 1;
+        while (stop + 1 < stops.length && stops[stop + 1].y() <= pageEnd) stop++;
+        let cut = stop >= nextStop ? stops[stop] : null;
+
+        // ตัวอักษรสุดท้ายที่ยังอยู่ในหน้านี้
+        const fits = at => (points.rectBefore(at)?.bottom ?? 0) <= pageEnd;
+        let fit = from, step = 512;
+        while (fit + step < text.length && fits(fit + step)) { fit += step; step *= 2; }
+        for (let hi = Math.min(text.length, fit + step); fit < hi;) {
+          const mid = (fit + hi + 1) >> 1;
+          if (fits(mid)) fit = mid;
+          else hi = mid - 1;
+        }
+        // จบข้อ/ขึ้นบรรทัดใหม่ที่อยู่ไกลจากท้ายหน้าเกินไป: ตัดในข้อความแทน (ยกเว้นกลางแถวของตาราง)
+        if (fit > from && (!cut || fit - cut.at > (fit - from) * (cut.weak ? 0.3 : 0.5))) {
+          const at = textBreak(text, from, fit);
+          const inText = stops.slice(nextStop).find(s => s.at === at) || points.cutAt(at);
+          const { parentElement } = inText.node;
+          if (!(parentElement.closest("tr")?.cells.length > 1)) cut = inText;
+        }
+        // แถวหรือรูปเดียวสูงเกินหน้า: ให้อยู่ครบในหน้าเดียว
+        if (!cut) {
+          pageEnd += limit / 2;
+          continue;
+        }
+
+        cuts.push(cut);
+        from = cut.at;
+        const used = stops.indexOf(cut);
+        nextStop = used >= 0 ? used + 1 : stops.findIndex((s, i) => i >= nextStop && s.at > from);
+        if (nextStop < 0) nextStop = stops.length;
+        pageEnd = cut.y() + limit;
       }
 
-      savePosition();
-      pagesHost.replaceChildren();
-      pageElements = [];
-      pageFirstBlock = [];
-      updateNav();
+      if (cuts.length === 1) return [block];
+      cuts.push({ node: block, index: block.childNodes.length });
+      return cuts.slice(1).map((cut, i) => sliceBlock(block, cuts[i], cut));
+    }
 
-      await ensureDocBlocks();
-      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
+    // คัดลอกเนื้อหาระหว่างจุดตัดสองจุด โดยคงรูปแบบ (ตัวหนา ลิงก์ เลขข้อ) ไว้ครบ
+    function sliceBlock(block, from, to) {
+      const range = document.createRange();
+      range.setStart(from.node, from.index);
+      range.setEnd(to.node, to.index);
 
+      let content = range.cloneContents();
+      for (let el = range.commonAncestorContainer; el !== block; el = el.parentNode) {
+        if (el.nodeType !== Node.ELEMENT_NODE) continue;
+        const shell = el.cloneNode(false);
+        shell.append(content);
+        content = shell;
+      }
+      const part = block.cloneNode(false);
+      part.append(content);
+      part._i = block._i;
+      part._offset = from.at;
+      if (from.node === block && !from.index) return part;
+
+      // ส่วนที่ต่อจากหน้าก่อน: เลขข้อเดินต่อ และไม่แสดงเลขซ้ำที่ข้อซึ่งถูกตัดกลาง
+      const path = [from.node];
+      while (path[0] !== block) path.unshift(path[0].parentNode);
+      let copy = part;
+      path.forEach((el, depth) => {
+        if (el.nodeType !== Node.ELEMENT_NODE) return;
+        copy.removeAttribute("id");
+        if (el.tagName === "LI") copy.classList.add("continued");
+        if (el.tagName === "OL") {
+          const children = [...el.childNodes];
+          const before = path[depth + 1] ? children.indexOf(path[depth + 1]) : from.index;
+          copy.start = el.start + children.slice(0, before).filter(node => node.tagName === "LI").length;
+        }
+        copy = copy.firstChild;
+      });
+      return part;
+    }
+
+    // ส่วนของบล็อกตั้งแต่ตำแหน่ง offset ในข้อความเป็นต้นไป
+    function sliceFrom(block, offset) {
+      const cut = structureStops(block).find(stop => stop.at === offset) || textPoints(block).cutAt(offset);
+      return sliceBlock(block, cut, { node: block, index: block.childNodes.length });
+    }
+
+    // พักให้เบราว์เซอร์วาดจอและรับคำสั่ง (แท็บที่ซ่อนอยู่หน่วง setTimeout เป็นวินาที จึงไม่ใช้)
+    function yieldToUi() {
+      return new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => { port1.close(); resolve(); };
+        port2.postMessage(null);
+      });
+    }
+
+    /* จัดบล็อกลงหน้าโดยวัดความสูงจริง คืนรายการบล็อกของแต่ละหน้า
+       หน้าเดิมยังแสดงและใช้งานได้ระหว่างนี้ คืน null เมื่อมีการแบ่งหน้ารอบใหม่มาแทน */
+    async function layoutPages(token) {
       // คอนเทนเนอร์วัดขนาด (ซ่อนนอกจอ กว้างเท่าหน้าจริง)
+      // contain: วัดได้โดยเบราว์เซอร์ไม่ต้องจัดวางหน้าเดิมทั้งหมดใหม่ทุกครั้ง
       const measure = document.createElement("div");
       measure.className = "sheet";
       measure.setAttribute("aria-hidden", "true");
+      measure.setAttribute("translate", "no");   // ให้ Edge เริ่มแปลเมื่ออยู่ในหน้าจริงแล้ว
       Object.assign(measure.style, {
         position: "absolute",
         left: "-10000px",
         top: "0",
+        height: "0",
+        contain: "strict",
         visibility: "hidden",
         pointerEvents: "none"
       });
-      const mFlow = document.createElement("div");
-      mFlow.className = "flow";
-      mFlow.lang = $("sourceLanguage").value;
-      measure.append(mFlow);
+      const flow = document.createElement("div");
+      flow.className = "flow";
+      flow.lang = $("sourceLanguage").value;
+      measure.append(flow);
       pagesHost.append(measure);
 
-      const targetH = pageTargetHeight() + 2;
+      const limit = pageTargetHeight() + 2;
       const pages = [];
-
-      const packCurrent = () => {
-        if (mFlow.children.length) pages.push([...mFlow.children]);
+      const newPage = (...blocks) => {
+        blocks.forEach(el => el.remove());
+        if (flow.children.length) pages.push([...flow.children]);
+        flow.replaceChildren(...blocks);
       };
 
-      for (let i = 0; i < docBlocks.length; i++) {
-        const block = docBlocks[i];
-        block._i = i;
-        mFlow.append(block);
+      try {
+        let pausedAt = performance.now();
+        for (let i = 0; i < docBlocks.length; i++) {
+          const block = docBlocks[i];
+          block._i = i;
+          flow.append(block);
 
-        if (mFlow.scrollHeight > targetH && mFlow.children.length > 1) {
-          // หน้าเต็มแล้ว — หัวข้อท้ายหน้ายกไปรวมกับบล็อกถัดไป (กัน orphan)
-          const carry = [block];
-          block.remove();
+          if (flow.scrollHeight > limit) {
+            const tall = block.getBoundingClientRect().height > limit;
+            const room = () =>
+              limit - (block.getBoundingClientRect().top - flow.getBoundingClientRect().top);
 
-          while (mFlow.lastElementChild &&
-                 mFlow.lastElementChild.matches("h1,h2,h3,h4,h5,h6,.source-marker")) {
-            carry.unshift(mFlow.lastElementChild);
-            mFlow.lastElementChild.remove();
+            // แบ่งตรงนี้เมื่อบล็อกสูงเกินหนึ่งหน้า หรือยกไปทั้งบล็อกแล้วหน้านี้จะว่างเกินไป
+            let parts = room() > limit * 0.35 && (tall || block.matches("p,ul,ol"))
+              ? splitBlock(block, room(), limit) : [block];
+
+            if (parts.length === 1) {
+              // ขึ้นหน้าใหม่ โดยหัวข้อท้ายหน้ายกไปอยู่กับบล็อกนี้ (ถ้าไม่ใช่รายการหัวข้อยาว ๆ)
+              const carry = [];
+              for (let el = block.previousElementSibling;
+                   el?.matches("h1,h2,h3,h4,h5,h6,.source-marker"); el = el.previousElementSibling) {
+                carry.unshift(el);
+              }
+              if (carry.length > 4) carry.length = 0;
+              if (flow.children.length > carry.length + 1) newPage(...carry, block);
+              if (tall) parts = splitBlock(block, room(), limit);
+            }
+            block.replaceWith(parts[0]);
+            parts.slice(1).forEach(part => newPage(part));
           }
 
-          packCurrent();
-          mFlow.replaceChildren(...carry);
-        }
-
-        // แบ่งเฉพาะย่อหน้าข้อความล้วนที่สูงเกินหนึ่งหน้า เก็บลิงก์ รูป และตารางไว้ทั้งบล็อก
-        if (block.tagName !== "P" || block.childElementCount || mFlow.scrollHeight <= targetH) continue;
-        const text = block.textContent;
-        const ends = paragraphBreaks(text);
-        let start = 0, offset = 0;
-        block.remove();
-        while (start < ends.length) {
-          const part = block.cloneNode(false);
-          part._i = i;
-          part._offset = offset;
-          if (offset) part.removeAttribute("id");
-          mFlow.append(part);
-
-          // หาแนวตัดจากความสูงที่วัดจริงในความกว้างเดียวกับหน้าที่จะแสดง
-          let lo = start, hi = Math.min(ends.length, start + 8192);
-          while (lo < hi) {
-            const mid = Math.ceil((lo + hi) / 2);
-            part.textContent = text.slice(offset, ends[mid - 1]);
-            if (mFlow.scrollHeight <= targetH) lo = mid;
-            else hi = mid - 1;
-          }
-          if (lo === start && mFlow.children.length > 1) {
-            part.remove();
-            packCurrent();
-            mFlow.replaceChildren();
-            continue;
-          }
-          start = Math.max(start + 1, lo);
-          part.textContent = text.slice(offset, ends[start - 1]);
-          offset = ends[start - 1];
-          if (start < ends.length) {
-            packCurrent();
-            mFlow.replaceChildren();
+          if (performance.now() - pausedAt > 50) {
+            await yieldToUi();
+            if (token !== paginateToken || docBlocksDirty) return null;
+            pausedAt = performance.now();
           }
         }
+        newPage();
+      } finally {
+        measure.remove();
       }
-      packCurrent();
-      measure.remove();
 
       if (!pages.length) {
         const message = document.createElement("p");
         message.textContent = "ไม่พบเนื้อหาที่แสดงผลได้";
         pages.push([message]);
       }
+      return pages;
+    }
+
+    function buildSheet(blocks, index, total) {
+      const sheet = document.createElement("section");
+      sheet.className = "sheet";
+      sheet.setAttribute("role", "region");
+      sheet.setAttribute("aria-label", `หน้า ${index + 1} จาก ${total}`);
+
+      const flow = document.createElement("div");
+      flow.className = "flow";
+      flow.append(...blocks);
+
+      const footer = document.createElement("div");
+      footer.className = "sheet-footer";
+      footer.setAttribute("aria-hidden", "true");
+      footer.setAttribute("translate", "no");
+      footer.textContent = `— หน้า ${index + 1} / ${total} —`;
+
+      sheet.append(flow, footer);
+      sheet._orig = flow.textContent;
+      sheet._i = blocks[0]._i ?? 0;           // บล็อกแรกของหน้า
+      sheet._offset = blocks[0]._offset || 0;
+      return sheet;
+    }
+
+    /* แบ่งหน้าทั้งเอกสารใหม่ แล้วแทนที่หน้าเดิมทั้งชุดในครั้งเดียว
+       restore = ตำแหน่งที่จะเปิด ถ้าไม่ระบุจะอยู่ที่เดิมที่กำลังอ่าน คืนจำนวนหน้า */
+    async function paginate(restore = null) {
+      if (!sourceHtml) return 0;
+
+      const token = ++paginateToken;
+      if (restore) pendingRestore = restore;
+      paginationDirty = true;
+      docBlocksDirty = true;
+
+      await ensureDocBlocks();
+      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
+      const pages = await layoutPages(token);
+      if (!pages) return 0;
+
+      // จำจุดที่กำลังอ่าน (และเสียงที่กำลังอ่าน) จากหน้าเดิม ก่อน element ทั้งหมดถูกแทนที่
+      const reading = speechAnchor();
+      const opening = pendingRestore;
+      if (!opening) notePlace();
+      const anchor = opening || place?.anchor;
+      if (reading) stopReading();
 
       const total = pages.length;
-
-      pages.forEach((pageBlocks, index) => {
-        const sheet = document.createElement("section");
-        sheet.className = "sheet";
-        sheet.setAttribute("role", "region");
-        sheet.setAttribute("aria-label", `หน้า ${index + 1} จาก ${total}`);
-
-        const flow = document.createElement("div");
-        flow.className = "flow";
-        pageBlocks.forEach(b => flow.append(b));
-
-        const footer = document.createElement("div");
-        footer.className = "sheet-footer";
-        footer.setAttribute("aria-hidden", "true");
-        footer.setAttribute("translate", "no");
-        footer.textContent = `— หน้า ${index + 1} / ${total} —`;
-
-        sheet.append(flow, footer);
-        sheet._orig = flow.textContent;
-        const firstBlock = pageBlocks[0];
-        sheet._offset = firstBlock._offset || 0;
-        pageFirstBlock.push(
-          typeof firstBlock._i === "number" ? firstBlock._i : 0);
-        pagesHost.append(sheet);
-        pageElements.push(sheet);
-      });
-
+      pageElements = pages.map((blocks, index) => buildSheet(blocks, index, total));
+      pagesHost.replaceChildren(...pageElements);
       paginationDirty = false;
+      pendingRestore = null;
       lastLayoutWidth = pagesHost.clientWidth;
-      updateNav();
       updateLanguage();
 
-      // กลับไปตำแหน่งเดิม (บล็อกเดิม) แทนเลขหน้าเดิม
-      const anchorBlock = resolveAnchor(anchor);
-      if (anchorBlock >= 0) fromPage = pageOfBlock(anchorBlock, anchor.offset);
-      pendingRestore = null;
-
-      const resume = paginateResume;
-      paginateResume = null;
-      let resumePage = -1;
-      if (resume) {
-        resumePage = pageOfBlock(resume.block, resume.offset);
-        fromPage = resumePage;
-      }
-
-      showPage(Math.max(0, Math.min(fromPage, total - 1)), false);
+      showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : 0, false);
+      pagesHost.classList.add("steady");
+      if (opening || !anchor) revealAnchor(anchor);
+      else restorePlace();
       if (!$("findBar").hidden) searchDocument(true);
 
-      if (resume) {
-        if (resume.paused) {
-          // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
-          paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
-        } else {
-          paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
-          playFrom(resumePage, resume.block);
-        }
+      paginateNote = "";
+      if (reading?.paused) {
+        // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
+        paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
+      } else if (reading) {
+        paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
+        playFrom(pageOfBlock(reading.block, reading.offset), reading.block);
       }
 
       return total;
@@ -4805,6 +5021,7 @@ self.onmessage = async (event) => {
       index = Math.max(0, Math.min(index, pageElements.length - 1));
       currentPage = index;
 
+      pagesHost.classList.remove("steady");
       pageElements.forEach((sheet, i) => {
         sheet.hidden = i !== index;
       });
@@ -4922,17 +5139,18 @@ self.onmessage = async (event) => {
       $("findPrev").disabled = $("findNext").disabled = !count;
     }
 
-    function showFindResult(index) {
+    // reveal = ไปยังหน้าและตำแหน่งของผลนั้นด้วย
+    function showFindResult(index, reveal = true) {
       if (!findResults.length || $("findBar").hidden) return;
       clearFindHighlight();
       findIndex = (index + findResults.length) % findResults.length;
       const hit = findResults[findIndex];
       if (!hit.block.isConnected) return;
-      if (!$("stopBtn").disabled) {
+      if (reveal && !$("stopBtn").disabled) {
         stopReading();
         setStatus("หยุดอ่านออกเสียงเพื่อไปยังผลการค้นหา");
       }
-      if (!readingView && currentPage !== hit.page) showPage(hit.page, false);
+      if (reveal && !readingView && currentPage !== hit.page) showPage(hit.page, false);
       updateFindCount();
 
       // สร้าง Range เฉพาะผลปัจจุบัน เพื่อไม่ให้แก้ DOM หรือรบกวนการแปลและเสียงอ่าน
@@ -4957,6 +5175,7 @@ self.onmessage = async (event) => {
         selection.removeAllRanges();
         selection.addRange(range);
       }
+      if (!reveal) return;
       requestAnimationFrame(() => {
         if (findRange !== range || !hit.block.isConnected) return;
         const box = range.getBoundingClientRect();
@@ -4970,7 +5189,8 @@ self.onmessage = async (event) => {
       });
     }
 
-    function searchDocument(keepIndex = false) {
+    // refresh = ค้นคำเดิมในหน้าที่แบ่งใหม่ โดยไม่ย้ายผู้ใช้ออกจากจุดที่อ่านอยู่
+    function searchDocument(refresh = false) {
       clearTimeout(findTimer);
       findTimer = 0;
       if ($("findBar").hidden) return;
@@ -4992,8 +5212,14 @@ self.onmessage = async (event) => {
         });
       }
       if (!findResults.length) { updateFindCount(); return; }
-      const current = findResults.findIndex(hit => hit.page >= (readingView ? 0 : currentPage));
-      showFindResult(keepIndex && previous >= 0 ? Math.min(previous, findResults.length - 1) : Math.max(0, current));
+      if (refresh && previous >= 0) {
+        showFindResult(Math.min(previous, findResults.length - 1), false);
+        return;
+      }
+      // เริ่มจากผลแรกถัดจากจุดที่อ่านอยู่
+      const from = readingView ? currentAnchor()?.block ?? 0 : currentPage;
+      const next = findResults.findIndex(hit => (readingView ? hit.block._i : hit.page) >= from);
+      showFindResult(Math.max(0, next));
     }
 
     function stepFind(direction) {
@@ -5025,29 +5251,20 @@ self.onmessage = async (event) => {
       await ensureDocBlocks();
       if (!readingView || !sourceHtml || source !== sourceHtml || docBlocksDirty) return;
 
-      let startIndex = 0, startOffset = 0;
+      let start = 0, offset = 0;
       if ($("readFromPage").checked) {
-        if (pageFirstBlock.length > 0) {
-          const anchor = pageFirstBlock[
-            Math.min(currentPage, pageFirstBlock.length - 1)];
-          if (typeof anchor === "number") startIndex = anchor;
-          startOffset = pageElements[currentPage]?._offset || 0;
-        } else if (pendingRestore) {
-          startIndex = Math.max(0, resolveAnchor(pendingRestore));
-          startOffset = pendingRestore.offset || 0;
-        }
+        const page = pageElements[currentPage];
+        start = page ? page._i : Math.max(0, resolveAnchor(pendingRestore));
+        offset = (page ? page._offset : pendingRestore?.offset) || 0;
       }
 
       const frag = document.createDocumentFragment();
-      for (let i = startIndex; i < docBlocks.length; i++) {
-        const copy = docBlocks[i].cloneNode(true);
-        copy._i = i;
-        if (i === startIndex && startOffset > 0 && !copy.childElementCount && startOffset < copy.textContent.length) {
-          copy.textContent = copy.textContent.slice(startOffset);
-          copy._offset = startOffset;
-        }
+      docBlocks.slice(start).forEach((block, i) => {
+        const middle = i === 0 && offset > 0 && offset < block.textContent.length;
+        const copy = middle ? sliceFrom(block, offset) : block.cloneNode(true);
+        copy._i = start + i;
         frag.append(copy);
-      }
+      });
 
       const body = $("readerBody");
       body.replaceChildren(frag);
@@ -5064,14 +5281,13 @@ self.onmessage = async (event) => {
       const request = fileRequest;
       savePosition();
       clearTimeout(renderTimer);
-      if (!readingView && !pageElements.length) paginateToken++;
+      paginateToken++;   // เลิกแบ่งหน้าที่ค้างอยู่ แล้วทำใหม่เมื่อกลับมา
       readingView = !readingView;
       document.body.classList.toggle("reading-view", readingView);
       $("readingViewBtn").textContent = readingView
         ? "↩ กลับมุมมองแบ่งหน้า"
         : "📖 Reading mode (Edge)";
       stopReading();
-      paginateResume = null;
 
       if (readingView) {
         await buildReadingArticle();
@@ -5083,23 +5299,16 @@ self.onmessage = async (event) => {
         $("readerArticle").hidden = true;
         $("readerBody").replaceChildren();
         if (paginationDirty || !pageElements.length) {
-          const count = await paginate(currentPage, anchor);
+          const count = await paginate(anchor);
           if (count) {
-            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}`);
           }
-        } else {
-          showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : currentPage, false);
-          setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
+          return;
         }
+        showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : currentPage, false);
+        setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
       }
-
-      if (request !== fileRequest || !sourceHtml) return;
-      if (readingView) window.scrollTo({ top: 0, behavior: "instant" });
-      else if (anchor && pageElements[currentPage]) {
-        const block = resolveAnchor(anchor);
-        const target = [...pageElements[currentPage].querySelector(".flow").children].find(el => el._i === block);
-        target?.scrollIntoView({ block: "start", behavior: "instant" });
-      }
+      revealAnchor(anchor);
     }
 
     function updateLanguage() {
@@ -5175,9 +5384,8 @@ self.onmessage = async (event) => {
       updateNav();
       sourceHtml = clean;
       currentFileName = name;
-      paginateResume = null;
       docBlocksDirty = true;
-      pageFirstBlock = [];
+      lateAssets = false;
       currentPage = 0;
       translationWatchActive = true;
       pendingRestore = savedAnchorFor(lastFile); // หน้าที่อ่านค้างไว้ของไฟล์นี้
@@ -5216,20 +5424,19 @@ self.onmessage = async (event) => {
         await buildReadingArticle();
         if (!readingView || request !== fileRequest) return;
         $("readerArticle").hidden = false;
+        revealAnchor(pendingRestore);
         setStatus("เปิดเอกสารในมุมมองอ่านต่อเนื่อง · กด F9 เพื่อเปิด Reading mode ของ Edge");
       } else {
-        const restoring = !!pendingRestore;
-        const count = await paginate(0, pendingRestore);
+        const restoring = pendingRestore && (pendingRestore.block || pendingRestore.offset);
+        const count = await paginate();
         if (!count || request !== fileRequest) return; // ถูก paginate รอบใหม่แทรก / เอกสารถูกปิดระหว่างรอ
         setStatus(
-          (restoring && currentPage > 0
+          (restoring
             ? `เปิดต่อจากที่อ่านค้างไว้ · หน้า ${currentPage + 1} / ${count} (กด Home เพื่อไปหน้าแรก)`
             : `แบ่งเนื้อหาเป็น ${count} หน้า · หน้าละประมาณ ${$("pageLength").value} บรรทัด`) +
           (note ? ` · ${note}` : "")
         );
       }
-
-      window.scrollTo({ top: 0 });
     }
 
     async function openFile(file) {
@@ -5304,7 +5511,6 @@ self.onmessage = async (event) => {
       stopReading();
       clearTimeout(renderTimer);
       paginateToken++;   // ยกเลิก paginate() ที่ค้างอยู่ ไม่ให้วาดเอกสารเก่ากลับมา
-      paginateResume = null;
       docBlocksToken++;
 
       sourceHtml = "";
@@ -5316,7 +5522,6 @@ self.onmessage = async (event) => {
       retryFile = null;
       docBlocks = [];
       docBlocksDirty = true;
-      pageFirstBlock = [];
       pageElements = [];
       readingView = false;
       paginationDirty = false;
@@ -5653,6 +5858,15 @@ self.onmessage = async (event) => {
       $("audioPanel").classList.remove("playing");
       $("prevBtn").disabled = true;
       $("nextBtn").disabled = true;
+    }
+
+    // จุดที่กำลังอ่านออกเสียง (ใช้อ่านต่อหลังแบ่งหน้าใหม่) คืน null ถ้าไม่ได้อ่านอยู่
+    function speechAnchor() {
+      if ($("stopBtn").disabled) return null;
+      const paused = delayPaused || (speechSupported && speechSynthesis.paused);
+      if (highlighted) return { ...anchorOf(highlighted), paused };
+      const page = pageElements[navReadTimer ? currentPage : pendingPage >= 0 ? pendingPage : speechPage];
+      return { block: page?._i ?? 0, offset: page?._offset || 0, snippet: "", paused };
     }
 
     function updateSpeechPos() {
@@ -6076,8 +6290,13 @@ self.onmessage = async (event) => {
       }
     }
 
+    let windowWidth = window.innerWidth;
+
     function onResize() {
       if (!sourceHtml) return;
+      // แถบที่อยู่ของมือถือยุบ/ขยายเปลี่ยนแค่ความสูง ไม่ต้องทำอะไร
+      if (window.innerWidth !== windowWidth) restorePlace();
+      windowWidth = window.innerWidth;
       if (readingView) {
         paginationDirty = true;
         return;
@@ -6090,7 +6309,7 @@ self.onmessage = async (event) => {
         const width = pagesHost.clientWidth;
         if (!paginationDirty && width === lastLayoutWidth) return;
 
-        const count = await paginate(currentPage, currentAnchor());
+        const count = await paginate();
         if (count) {
           setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
         }
@@ -6420,7 +6639,9 @@ self.onmessage = async (event) => {
       document.addEventListener("keydown", onKeydown);
       window.addEventListener("resize", onResize);
       window.addEventListener("scroll", () => {
-        if (readingView && sourceHtml) savePositionSoon();
+        if (!sourceHtml) return;
+        notePlace();
+        savePositionSoon();
       }, { passive: true });
       window.addEventListener("pagehide", () => {
         savePosition();
