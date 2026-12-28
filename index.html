@@ -26,11 +26,11 @@ try {
 
 <!-- integrity (SRI): เบราว์เซอร์จะไม่รันสคริปต์ถ้าไฟล์บน CDN ถูกแก้ไข
      ถ้าเปลี่ยนเวอร์ชันต้องคำนวณใหม่: openssl dgst -sha384 -binary FILE | base64 -->
-<script src="https://cdn.jsdelivr.net/npm/mammoth@1.9.0/mammoth.browser.min.js"
-  integrity="sha384-F9c4WGfCRfzaY1ngABA8Z7qHFDuWabKbcwCb2Tk3Qf4njoUVhOChtw0UrXJmSp1y"
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js"
+  integrity="sha384-bQoq4ieEm8Csj50AInBmWbAeEP4t5EXnDZS9LUXf3XyBh09kWLkOpaMb7BxarpIL"
   crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"
-  integrity="sha384-JEyTNhjM6R1ElGoJns4U2Ln4ofPcqzSsynQkmEc/KGy6336qAZl70tDLufbkla+3"
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.2/dist/purify.min.js"
+  integrity="sha384-Zde7GXYEqivtf6MDEdlJYlSvFw8HvMuFNe97MxA/ZaALvsMNSB/+vUheqcIZyTlL"
   crossorigin="anonymous"></script>
 <!-- pdf.js และ Tesseract.js จะโหลดเมื่อเปิด PDF เท่านั้น -->
 
@@ -54,7 +54,7 @@ try {
     --accent-soft: #ecebff;
     --guide: #ccd3e4;
     --highlight: #ffee9d;
-    --danger: #d64550;
+    --danger: #c53440;
     --drop-border: #b9b0f2;
     --shadow-sm: 0 4px 14px rgb(24 31 66 / 8%);
     --shadow-lg: 0 18px 50px rgb(24 31 66 / 13%);
@@ -479,6 +479,7 @@ try {
     scroll-margin-top: 102px;
   }
   .sheet:not([hidden]) { animation: pageIn .28s ease; }
+  .pages.steady .sheet { animation: none; }   /* แบ่งหน้าใหม่: ไม่ให้หน้าที่อ่านอยู่กะพริบ */
   @keyframes pageIn {
     from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: none; }
@@ -525,6 +526,7 @@ try {
   .flow p { margin: 0 0 1em; }
   .flow ul, .flow ol { margin: 0 0 1em; padding-inline-start: 1.6em; }
   .flow li { margin-bottom: .3em; }
+  .flow li.continued { list-style: none; }   /* ข้อที่ต่อมาจากหน้าก่อน */
   .flow blockquote {
     margin: 0 0 1em;
     padding: .4em 1em;
@@ -533,8 +535,17 @@ try {
   }
   .flow img { max-width: 100%; max-height: 900px; height: auto; border-radius: 8px; }
   .flow a { color: var(--accent); }
-  .flow table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+  /* ตารางกว้างเกินหน้าให้เลื่อนดูในตาราง ดีกว่าบีบช่องจนคำและตัวเลขขาดกลาง */
+  .flow table {
+    display: block;
+    max-width: 100%;
+    margin: 0 0 1em;
+    overflow-x: auto;
+    overflow-wrap: break-word;
+    border-collapse: collapse;
+  }
   .flow td, .flow th { border: 1px solid var(--border); padding: 6px 9px; }
+  .flow :is(td, th) > :last-child { margin-bottom: 0; }
 
   .flow .source-marker {
     margin: 1.8em 0 1.2em;
@@ -554,6 +565,15 @@ try {
     outline: 2px solid var(--highlight);
     box-shadow: -3px 0 0 var(--accent);
   }
+  /* เน้นเฉพาะท่อนที่กำลังอ่าน ส่วนที่เหลือของย่อหน้าเป็นสีจาง */
+  @supports selector(::highlight(reader-speech)) {
+    .flow .speaking {
+      background: color-mix(in srgb, var(--highlight) 32%, transparent);
+      outline-color: transparent;
+    }
+  }
+  ::highlight(reader-speech) { background: #ffe37a; color: #21263a; }
+  html.dark ::highlight(reader-speech) { background: #6f6332; color: #fff; }
 
   /* ---------- มุมมองอ่านต่อเนื่อง ---------- */
   .reader-article {
@@ -700,6 +720,26 @@ try {
   }
   .shortcut-list dd { margin: 0; }
 
+  /* ---------- ข้อผิดพลาดที่ต้องเห็นแม้กำลังอ่านอยู่กลางหน้า ---------- */
+  .toast {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    z-index: 60;
+    width: max-content;
+    max-width: min(560px, calc(100vw - 28px));
+    padding: 12px 18px;
+    border-radius: 12px;
+    background: var(--danger);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-50%);
+  }
+  html.dark .toast { color: #2a0a0d; }
+
   /* ---------- เต็มจอ ---------- */
   body.is-fullscreen .sidebar { display: none; }
   body.is-fullscreen .app { grid-template-columns: minmax(0, 1fr); }
@@ -802,7 +842,7 @@ try {
 
         <label id="dropzone" class="dropzone" for="fileInput" tabindex="0">
           <span class="drop-icon" aria-hidden="true">⇪</span>
-          <strong>เลือกไฟล์ หรือลากมาวาง</strong>
+          <strong id="dropTitle">เลือกไฟล์ หรือลากมาวาง</strong>
           <small>รองรับ PDF สแกนด้วย OCR</small>
           <span class="file-badges" aria-hidden="true">
             <span>DOCX</span><span>PDF</span><span>OCR</span>
@@ -827,9 +867,9 @@ try {
           <div class="setting">
             <label for="fontValue">ขนาดตัวอักษร</label>
             <div class="stepper">
-              <button id="smallerBtn" type="button" aria-label="ลดขนาดตัวอักษร">−</button>
+              <button id="smallerBtn" class="secondary" type="button" aria-label="ลดขนาดตัวอักษร">−</button>
               <output id="fontValue">17px</output>
-              <button id="largerBtn" type="button" aria-label="เพิ่มขนาดตัวอักษร">+</button>
+              <button id="largerBtn" class="secondary" type="button" aria-label="เพิ่มขนาดตัวอักษร">+</button>
             </div>
           </div>
 
@@ -1089,7 +1129,8 @@ try {
 
       <!-- ====== แผงเสียง ====== -->
       <section id="audioPanel" class="audio-panel" aria-label="เครื่องมืออ่านออกเสียง" hidden>
-        <button id="playBtn" class="primary" type="button" disabled>▶ อ่านจากหน้านี้</button>
+        <button id="playBtn" class="primary" type="button" disabled
+          title="เริ่มจากย่อหน้าแรกที่เห็นบนจอ">▶ อ่านจากหน้านี้</button>
 
         <div class="audio-group">
           <button id="prevBtn" class="secondary" type="button" disabled
@@ -1124,6 +1165,8 @@ try {
       </section>
     </main>
   </div>
+
+  <div id="toast" class="toast" lang="th" hidden aria-hidden="true"></div>
 
   <!-- ================= ไดอะล็อก ================= -->
   <dialog id="passwordDialog" lang="th">
@@ -2509,6 +2552,7 @@ async function read(img) {
     if (parts.length) {
       rows.push({
         text: parts.join(" "), block,
+        gap: Math.max(0, ...geo.slice(1).map((e, i) => e[0] - geo[i][1])), // ช่องว่างกว้างสุดกลางแถว (ตาราง/สารบัญ)
         x0: Math.min(...geo.map(e => e[0])), x1: Math.max(...geo.map(e => e[1])),
         y0: Math.min(...geo.map(e => e[2])), y1: Math.max(...geo.map(e => e[3]))
       });
@@ -2582,6 +2626,7 @@ self.onmessage = async (event) => {
                  sha256: "8e421711f75ecdfa974677f0b76e0771af6cd64170bde0b299c7fe02343e242a" }
     };
     const OPENTHAI_LANGS = ["tha+eng", "tha", "eng"];
+    const OPENTHAI_SPARES = 2;   // จำนวน worker สำรองที่สร้างแทนตัวที่ล้มติดต่อกันได้
 
     const OCR_SCALE = 2.5;
     const OCR_MAX_SIDE = 3500;
@@ -2631,7 +2676,6 @@ self.onmessage = async (event) => {
     let pageElements = [];
     let docBlocks = [];
     let docBlocksDirty = true;
-    let pageFirstBlock = [];
     let paginationDirty = false;
     let readingView = false;
 
@@ -2650,6 +2694,11 @@ self.onmessage = async (event) => {
     let delayDeadline = 0;
     let delayRemaining = 0;
     let speechLoading = false;
+    let held = false;           // กดพักตอนที่ยังไม่มีเสียง (รอแปล เตรียมหน้า) ให้รอจนกดเล่นต่อ
+    let speechRetries = 0;
+    let blockMisses = 0;        // จำนวนย่อหน้าติดกันที่รอแล้วไม่ถูกแปล (ครบ 2 ครั้งเลิกรอ)
+    let userScrolledAt = 0;     // ผู้ใช้เลื่อนจอเองล่าสุดเมื่อไร (ไม่เลื่อนตามเสียงมาแย่ง)
+    let followingUntil = 0;     // จอกำลังเลื่อนตามเสียงถึงเวลานี้
     let speechPage = 0;
     let pendingPage = -1;
     let utteranceId = 0;
@@ -2659,10 +2708,11 @@ self.onmessage = async (event) => {
     let renderTimer = 0;
     let paginateToken = 0;
     let docBlocksToken = 0;
-    let paginateResume = null;  // { block, paused } อ่านต่อหลังแบ่งหน้าใหม่
     let paginateNote = "";      // ข้อความเสริมจาก paginate() ล่าสุด
+    let lateAssets = false;     // ฟอนต์หรือรูปของเอกสารนี้มาช้า และจะแบ่งหน้าใหม่ให้เองแล้ว
     let docSnippets = [];       // ข้อความต้นฉบับย่อของแต่ละบล็อก (ใช้หาตำแหน่งเดิม)
     let pendingRestore = null;  // ตำแหน่งที่จะกลับไปเมื่อแบ่งหน้าครั้งแรก (เปิดในมุมมองต่อเนื่อง)
+    let place = null;           // { anchor, top } ย่อหน้าที่กำลังอ่านและตำแหน่งบนจอล่าสุด
     let savePosTimer = 0;
     let lastLayoutWidth = 0;
     let highlighted = null;
@@ -2676,10 +2726,23 @@ self.onmessage = async (event) => {
 
     /* ================= ข้อความสถานะ & ความคืบหน้า ================= */
 
+    let toastTimer = 0;
+
     function setStatus(text, tone = "") {
-      const status = $("status");
+      const status = $("status"), toast = $("toast");
       status.textContent = text;
       status.classList.toggle("error", tone === "error");
+
+      clearTimeout(toastTimer);
+      toast.hidden = true;
+      if (tone !== "error") return;
+
+      // บรรทัดสถานะอยู่ต้นหน้า ถ้าเลื่อนอ่านอยู่จะไม่เห็นข้อผิดพลาด
+      const { top, bottom } = status.getBoundingClientRect();
+      if (top >= 0 && bottom <= window.innerHeight) return;
+      toast.textContent = text;
+      toast.hidden = false;
+      toastTimer = setTimeout(() => { toast.hidden = true; }, 8000);
     }
 
     function setProgress(fraction, title, detail = "") {
@@ -2690,11 +2753,14 @@ self.onmessage = async (event) => {
         (detail ? detail + " · " : "") + percent + "%";
       $("progressBar").style.width = percent + "%";
       $("progressTrack").setAttribute("aria-valuenow", String(percent));
+      // แสดงที่ช่องเลือกไฟล์ด้วย เพราะแผงความคืบหน้าอาจอยู่นอกจอ (มือถือ หรือกำลังอ่านไฟล์เดิม)
+      $("dropTitle").textContent = `กำลังเปิดไฟล์ ${percent}%`;
     }
 
     function hideProgress() {
       $("progressPanel").hidden = true;
       $("progressBar").style.width = "0%";
+      $("dropTitle").textContent = "เลือกไฟล์ หรือลากมาวาง";
     }
 
     function abortError() {
@@ -2740,16 +2806,22 @@ self.onmessage = async (event) => {
 
     const THAI = /[\u0E00-\u0E7F]/;
 
+    // อักษรจีน/ญี่ปุ่นและเครื่องหมายวรรคตอนเต็มตัว ซึ่งเขียนติดกันโดยไม่เว้นวรรค
+    const CJK_START = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303F\u30FC\uFF01-\uFF9F]/u;
+    const CJK_END = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303F\u30FC\uFF01-\uFF9F]$/u;
+
     function joinLines(previous, next) {
+      if (/\u00AD$/.test(previous)) return previous.slice(0, -1) + next; // ขีดแบ่งคำแบบซ่อน
       // ขีดท้ายบรรทัด: ถ้าบรรทัดถัดไปขึ้นต้นด้วยตัวพิมพ์เล็ก ถือเป็นการตัดคำ
       // ("exam-" + "ple" → "example") นอกนั้นเก็บขีดไว้ ("COVID-" + "19" → "COVID-19")
       // ข้อจำกัด: คำที่มีขีดอยู่แล้วแต่ตกขอบบรรทัดพอดี เช่น "well-" + "known" จะถูกรวม
-      if (/[A-Za-z]-$/.test(previous)) {
-        return /^[a-z]/.test(next)
+      if (/\p{Script=Latin}[-\u2010]$/u.test(previous)) {
+        return /^\p{Ll}/u.test(next)
           ? previous.slice(0, -1) + next
           : previous + next;
       }
-      if (THAI.test(previous.slice(-1)) && THAI.test(next[0])) {
+      if ((THAI.test(previous.slice(-1)) && THAI.test(next[0])) ||
+          CJK_END.test(previous) || CJK_START.test(next) || /\S—$/.test(previous)) {
         return previous + next;
       }
       return `${previous} ${next}`;
@@ -2764,7 +2836,14 @@ self.onmessage = async (event) => {
       if (count(/[\u3040-\u30FF]/g) / letters > 0.1) return "ja";
       if (count(/[\uAC00-\uD7AF]/g) / letters > 0.3) return "ko";
       if (count(/[\u4E00-\u9FFF]/g) / letters > 0.3) return "zh-CN";
-      return null;
+
+      // อักษรละติน: นับคำที่ใช้บ่อยที่สุดของแต่ละภาษา
+      const [best, second] = [
+        ["en", count(/\b(?:the|and|of|that|with|was|you|for)\b/gi)],
+        ["fr", count(/\b(?:les|des|une|dans|pas|avec|est|et)\b/gi)],
+        ["de", count(/\b(?:der|und|das|nicht|ein|mit|ist|sich)\b/gi)]
+      ].sort((a, b) => b[1] - a[1]);
+      return best[1] >= 5 && best[1] > second[1] * 2 ? best[0] : null;
     }
 
     function blockToHtml(block) {
@@ -2856,7 +2935,9 @@ self.onmessage = async (event) => {
       const next = Math.min(26, Math.max(13, fontSize + delta));
       if (next === fontSize) return;
       fontSize = next;
+      notePlace();
       applyFontSize();
+      restorePlace();
       saveSettings();
       scheduleRepaginate();
     }
@@ -2868,7 +2949,7 @@ self.onmessage = async (event) => {
       clearTimeout(renderTimer);
       renderTimer = setTimeout(async () => {
         if (!sourceHtml || readingView) return;
-        const count = await paginate(currentPage, currentAnchor());
+        const count = await paginate();
         if (count) {
           setStatus(`ปรับการแบ่งหน้าใหม่ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
         }
@@ -2877,90 +2958,504 @@ self.onmessage = async (event) => {
 
     /* ================= PDF: ข้อความในไฟล์ ================= */
 
-    function textItemsToLines(items) {
-      const lines = [];
-      let line = null;
+    // วรรณยุกต์/สระที่ฟอนต์ไทยรุ่นเก่า (Angsana, Loma ฯลฯ) เก็บไว้ในช่อง U+F700–U+F71A
+    const THAI_PUA =
+      "\u0E10\u0E34\u0E35\u0E36\u0E37\u0E48\u0E49\u0E4A\u0E4B\u0E4C\u0E48\u0E49\u0E4A\u0E4B" +
+      "\u0E4C\u0E0D\u0E31\u0E4D\u0E47\u0E48\u0E49\u0E4A\u0E4B\u0E4C\u0E38\u0E39\u0E3A";
+    const THAI_MARKS = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g;
 
-      for (const item of items) {
-        if (typeof item.str !== "string") continue;
+    // จัดอักษรไทยให้อยู่ในรูปมาตรฐาน: สระมาก่อนวรรณยุกต์ และ "ํ" + "า" เป็น "ำ"
+    // ถ้าไม่จัด คำจะค้นหาไม่เจอ แปลผิด และเสียงอ่านเพี้ยน ทั้งที่บนจอดูเกือบเหมือนกัน
+    function normalizeThai(text) {
+      const rank = mark => mark === "\u0E4D" ? 2 : /[\u0E48-\u0E4E]/.test(mark) ? 1 : 0;
+      return text
+        .replace(/[\uF700-\uF71A]/g, ch => THAI_PUA[ch.charCodeAt(0) - 0xF700])
+        .replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]{2,}/g, marks =>
+          [...new Set(marks)].sort((a, b) => rank(a) - rank(b)).join(""))
+        .replace(/\u0E4D\u0E32/g, "\u0E33")
+        .replace(/\u0E40\u0E40/g, "\u0E41");   // เ + เ ที่พิมพ์แทน แ
+    }
 
-        const [, , , d, x, y] = item.transform;
-        const size = Math.abs(item.height) || Math.abs(d) || 10;
+    // PDF จาก Word มักเก็บ "ำ" เป็นช่องว่างตามด้วย "า" เช่น "จ านวน", "น ้า"
+    // แก้เฉพาะเมื่อทั้งเอกสารเป็นแบบนี้ชัดเจน: พบหลังพยัญชนะที่ไม่มีวรรณยุกต์ (ท า, ค า)
+    // มากกว่า "ำ" ปกติ และไม่พบช่องว่างหน้า "ะ" ซึ่งแปลว่าเป็นแค่ข้อความที่ถ่างตัวอักษร
+    function losesSaraAm(lines) {
+      const text = lines.map(l => l.text).join("\n");
+      const count = pattern => (text.match(pattern) || []).length;
+      const lost = count(/[\u0E01-\u0E2E][ \u2060]\u0E32/g);
+      return lost > count(/[\u0E33\u0E4D]/g) * 3 && lost > count(/[\u0E01-\u0E2E][ \u2060]\u0E30/g) * 5;
+    }
 
-        if (!item.str.trim()) {
-          if (line && item.str && !/\s$/.test(line.text)) line.text += " ";
-        } else {
-          if (line && Math.abs(line.y - y) > size * 0.6) {
-            lines.push(line);
-            line = null;
-          }
+    // แก้ข้อความหนึ่งบรรทัดจาก PDF: อักขระควบคุม และช่องว่างที่แทรกอยู่กลางคำไทย
+    function cleanPdfText(text, lostSaraAm = false) {
+      let clean = text
+        .replace(/[\u0000-\u0008\u000E-\u001F\u007F-\u009F\u200B-\u200F\uFEFF]|\u00AD(?!\s*$)/g, "")
+        .replace(/[\uF0A7\uF0A8\uF0B7\uF0D8\uF0FC]/g, "•")   // บูลเล็ตของฟอนต์ Symbol/Wingdings
+        .replace(/\s+/g, " ").trim();
+      if (!THAI.test(clean)) return clean.replace(/\u2060/g, "");
 
-          if (!line) {
-            line = { y, size, text: "", endX: x };
-          } else if (!/\s$/.test(line.text) && x - line.endX > size * 0.2) {
-            line.text += " ";
-          }
-
-          line.text += item.str;
-          line.size = Math.max(line.size, size);
-          line.endX = x + (item.width || 0);
-        }
-
-        if (item.hasEOL && line) {
-          lines.push(line);
-          line = null;
-        }
+      // บรรทัดที่จัดแบบกระจายตัวอักษร: เกือบทุกพยางค์ถูกคั่นด้วยช่องว่าง จึงรวมกลับ
+      const pairs = (clean.match(/[\u0E01-\u0E4E](?=[\u0E01-\u0E30\u0E32\u0E40-\u0E44])/g) || []).length;
+      const spaced = (clean.match(/[\u0E01-\u0E4E] (?=[\u0E01-\u0E30\u0E32\u0E40-\u0E44])/g) || []).length;
+      if (spaced >= 5 && spaced > pairs * 2) {
+        clean = clean.replace(/([\u0E01-\u0E4E]) (?=[\u0E01-\u0E4E])/g, "$1");
       }
 
-      if (line) lines.push(line);
+      if (lostSaraAm) {
+        clean = clean.replace(/([\u0E01-\u0E2E][\u0E48-\u0E4B]?)[ \u2060]+([\u0E48-\u0E4B]?)\u0E32/g, "$1$2\u0E33");
+      }
+      // สระและวรรณยุกต์ลอยอยู่หลังช่องว่างไม่ได้ และสระหน้าต้องติดกับพยัญชนะ
+      return normalizeThai(clean
+        .replace(/\u2060/g, "")
+        .replace(/([\u0E01-\u0E4E]) +(?=[\u0E30-\u0E3A\u0E45\u0E47-\u0E4E])/g, "$1")
+        .replace(/([\u0E40-\u0E44]) +(?=[\u0E01-\u0E2E])/g, "$1"));
+    }
+
+    // วางข้อความของ pdf.js ในทิศการอ่าน: start/end ไปตามบรรทัด และ y เพิ่มเมื่อขึ้นบรรทัดใหม่
+    // (ใช้ได้กับหน้าที่หมุน ข้อความแนวเอียง และตัวอักษรแนวตั้งของญี่ปุ่น/จีน)
+    function placeTextItem(item, vertical, viewport) {
+      const [a, b, c, d, x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const unit = (p, q) => { const n = Math.hypot(p, q) || 1; return [p / n, q / n]; };
+      const along = vertical ? unit(-c, -d) : unit(a, b);
+      const across = vertical ? unit(-a, -b) : unit(-c, -d);
+      const start = x * along[0] + y * along[1];
+      const angle = Math.round(Math.atan2(along[1], along[0]) * 180 / Math.PI);
+      return {
+        start,
+        end: start + ((vertical ? item.height : item.width) || 0),
+        y: x * across[0] + y * across[1],
+        size: (vertical ? item.width : item.height) || Math.hypot(c, d) || 10,
+        dir: angle + (vertical ? "v" : ""),
+        relTop: angle === 0 ? y / (viewport.height || 1) : 0.5
+      };
+    }
+
+    function onSameLine(line, at) {
+      if (line.dir !== at.dir) return false;
+      const shift = Math.abs(at.y - line.y);
+      const small = Math.min(line.size, at.size), big = Math.max(line.size, at.size);
+      if (shift <= small * (small > big * 0.8 ? 0.6 : 0.2)) return true;
+      // ตัวยก/ตัวห้อย เช่น เลขเชิงอรรถ: ตัวเล็กกว่า เยื้องจากเส้นฐาน และอยู่ติดกัน
+      return shift <= big * 0.45 && at.start > line.end - small && at.start < line.end + big * 2;
+    }
+
+    function textItemsToLines(content, viewport) {
+      const lines = [];
+      let line = null, space = "";
+
+      for (const item of content.items) {
+        if (typeof item.str !== "string") continue;
+        const style = content.styles[item.fontName];
+        const at = placeTextItem(item, !!(style && style.vertical), viewport);
+        const length = item.str.trim().length;
+        if (!length) {
+          // ช่องว่างที่ไม่มีความกว้างไม่ใช่การเว้นวรรค (จำไว้ด้วย U+2060 ให้ losesSaraAm ใช้)
+          if (item.str) space = at.end - at.start > (line ? line.size : at.size) * 0.08 ? " " : space || "\u2060";
+          continue;
+        }
+
+        if (!line || !onSameLine(line, at)) {
+          line = { ...at, text: "", weight: 0, tab: 0 };
+          lines.push(line);
+        } else {
+          const jump = (at.start - line.end) / at.size;
+          line.tab = Math.max(line.tab, jump);
+          if ((space === " " || jump > 0.2) && !/\s$/.test(line.text)) line.text += " ";
+          else line.text += space;
+        }
+
+        // ขนาดและเส้นฐานของบรรทัดยึดตามตัวอักษรส่วนใหญ่ ไม่ใช่ตัวยกหรือตัวใหญ่ตัวเดียว
+        if (Math.abs(at.size - line.size) <= line.size * 0.05) {
+          line.weight += length;
+        } else if (length > line.weight) {
+          line.size = at.size;
+          line.y = at.y;
+          line.relTop = at.relTop;
+          line.weight = length - line.weight;
+        } else {
+          line.weight -= length;
+        }
+
+        line.text += item.str.replace(/[\uF700-\uF71A]/g, ch => THAI_PUA[ch.charCodeAt(0) - 0xF700]);
+        line.end = Math.max(line.end, at.end);
+        space = "";
+      }
       return lines;
     }
 
-    function linesToBlocks(lines) {
-      const sizes = lines.map(l => l.size).sort((a, b) => a - b);
-      const median = sizes[Math.floor(sizes.length / 2)] || 10;
-      const listStart = /^([•▪●○◦‣\-–]|\d+[.)]|[ก-ฮ][.)])\s/;
+    /* ---------- รวมบรรทัดเป็นย่อหน้า ----------
+       Edge แปลและเสียงอ่านทำงานทีละย่อหน้า จึงต้องแบ่งให้ตรงกับต้นฉบับ
+       แต่ละคอลัมน์วัดขอบซ้าย/ขวาและระยะบรรทัดจากบรรทัดของตัวเอง แล้วขึ้นย่อหน้าใหม่เมื่อ
+       1) ระยะบรรทัดกว้างกว่าปกติ  2) บรรทัดเยื้องเข้า หรือ
+       3) บรรทัดก่อนหน้าจบก่อนถึงขอบขวา ทั้งที่ยังมีที่พอสำหรับคำถัดไป
+       เอกสารที่ใช้ข้อ 1 หรือ 2 สม่ำเสมออยู่แล้ว ข้อ 3 จะนับเมื่อเหลือที่ว่างมากเท่านั้น */
+    const BULLET = /^[•▪●○◦‣∙■□◆➢►✓✔]/;
+    const NUMBERED = /^(?:\(?(?:\d{1,3}|[๐-๙]{1,3}|[a-z]|[ก-ฮ]|[ivx]{1,4})[.)]|[-–—*])\s/i;
+    const CHAPTER_LINE =
+      /^(?:(?:chapter|part|book|volume|vol\.|episode|บทที่|ตอนที่|ภาคที่|เล่มที่|ภาค|เล่ม)\s*(?:\d+|[๐-๙]+|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)|第[\d一二三四五六七八九十百千零〇两]+[章节回話话巻卷部幕])(?=$|[\s:：.\-–—])/i;
+    const SENTENCE_END = /[.!?…。！？"”'’」』)\]:;]$/;
 
-      const blocks = [];
-      let previous = null;
-      let current = null;
+    function median(values) {
+      return quantile(values, 0.5);
+    }
 
+    // ขนาดตัวอักษรต่างกันแค่นี้ยังถือว่าเท่ากัน (ค่าจาก OCR แกว่งได้มากระหว่างหน้า)
+    const sameSize = (line, size) => Math.abs(line.size - size) <= size * (line.rough ? 0.35 : 0.15);
+
+    // ขนาดตัวอักษรของเนื้อหาส่วนใหญ่
+    function dominantSize(lines) {
+      const weight = new Map();
       for (const l of lines) {
-        const text = l.text.replace(/\s+/g, " ").trim();
-        if (!text) continue;
+        const size = Math.round(l.size * 2) / 2;
+        weight.set(size, (weight.get(size) || 0) + l.text.length);
+      }
+      return [...weight].reduce((best, entry) => entry[1] > best[1] ? entry : best, [10, 0])[0];
+    }
 
-        const heading = l.size >= median * 1.3 && text.length < 120;
-        const gap = previous ? previous.y - l.y : 0;
+    // ขอบของคอลัมน์: ค่าน้อยที่สุดที่มีบรรทัดอื่นอยู่ใกล้ ๆ ด้วย (บรรทัดเดียวที่ล้ำขอบไม่นับ)
+    function supportedEdge(values, reach, need) {
+      const sorted = [...values].sort((a, b) => a - b);
+      const found = sorted.find((v, i) => sorted[i + need - 1] <= v + reach);
+      return found === undefined ? sorted[0] || 0 : found;
+    }
 
-        const startNew =
-          !current ||
-          heading ||
-          current.type === "h" ||
-          gap < 0 ||
-          gap > Math.max(previous.size, l.size) * 1.75 ||
-          Math.abs(l.size - previous.size) > median * 0.2 ||
-          listStart.test(text);
+    // ตัวอักษรใหญ่ต้นบท (drop cap): รวมกลับเข้ากับบรรทัดแรก "O" + "nce upon" → "Once upon"
+    // "A" กับ "I" เป็นคำได้ด้วยตัวเอง จึงดูว่าส่วนที่เหลือเป็นท่อนท้ายของคำหรือไม่
+    // เช่น "I" + "t was" → "It was" แต่ "I" + "was" → "I was"
+    const WORD_TAIL = new RegExp("^(?:[a-z]\\b|(?!bl|br|ch|cl|cr|dr|dw|fl|fr|gh|gl|gn|gr|kn|ph|pl|pr|ps|rh|" +
+      "sc|sh|sk|sl|sm|sn|sp|sq|st|sw|th|tr|ts|tw|wh|wr)[b-df-hj-np-tv-z]{2}|" +
+      "(?:nother|gain|gainst|bout|bove|round|mong|way|lone|ny|lice)\\b)", "i");
 
-        if (startNew) {
-          current = { type: heading ? "h" : "p", text };
-          blocks.push(current);
-        } else {
-          current.text = joinLines(current.text, text);
-        }
+    function mergeDropCaps(lines) {
+      return lines.filter(cap => {
+        if (!/^["“‘«]?\p{Lu}$/u.test(cap.text)) return true;
+        const beside = lines.filter(l => l.dir === cap.dir && l.size < cap.size * 0.6 &&
+          l.start > cap.end - cap.size * 0.2 && l.start < cap.end + cap.size * 0.6 &&
+          l.y > cap.y - cap.size && l.y < cap.y + l.size * 1.2);
+        if (!beside.length) return true;
 
+        const [first] = beside;
+        const alone = /[AI]$/.test(cap.text) && !WORD_TAIL.test(first.text);
+        first.text = cap.text + (alone ? " " : "") + first.text;
+        first.opens = true;   // ขึ้นย่อหน้าใหม่เสมอ แม้ไม่ได้เยื้อง
+        for (const l of beside) l.start = cap.start;
+        return false;
+      });
+    }
+
+    // เนื้อหาที่ y ย้อนกลับขึ้นบน หรือเปลี่ยนทิศการเขียน = คอลัมน์/กรอบใหม่
+    function splitColumns(lines) {
+      const columns = [];
+      let previous = null;
+      for (const l of lines) {
+        if (!previous || l.dir !== previous.dir || l.y < previous.y - previous.size * 0.5) columns.push([]);
+        columns[columns.length - 1].push(l);
         previous = l;
       }
+      return columns;
+    }
 
+    // layout = ค่าที่วัดจากทั้งเอกสาร ใช้กับคอลัมน์ที่มีบรรทัดน้อยหรือมีแต่บรรทัดสั้น (บทสนทนา)
+    function measureColumn(lines, layout = null) {
+      const size = dominantSize(lines);
+      const body = lines.filter(l => sameSize(l, size));
+      const need = body.length >= 5 ? 2 : 1;
+      let left = supportedEdge(body.map(l => l.start), size * 0.4, need);
+      let right = -supportedEdge(body.map(l => -l.end), size * 3, need);
+
+      // หน้าที่เกือบทั้งหมดเป็นย่อหน้าบรรทัดเดียว: ขอบซ้ายจริงคือบรรทัดที่ต่อจากบรรทัดเต็มขอบ
+      lines.forEach((l, i) => {
+        const above = lines[i - 1];
+        if (above && above.end > right - size * 2 && l.start < left - size * 0.7 &&
+            l.start > left - size * 6 && Math.abs(above.start - left) <= size * 0.4) left = l.start;
+      });
+
+      const nearRight = body.filter(l => l.end > right - size * 4).length / body.length;
+      const wide = layout && layout.measure ? left + layout.measure : 0;
+      if (wide > right && (body.length < 6 || nearRight < 0.35 || wide - right < size * 2)) right = wide;
+
+      // ระยะบรรทัดปกติ = ระยะที่พบบ่อยที่สุดใต้บรรทัดที่เต็มขอบ (ใต้บรรทัดสั้นมักเป็นระยะระหว่างย่อหน้า)
+      const gaps = [], wrapped = [];
+      lines.forEach((l, i) => {
+        const above = lines[i - 1];
+        if (!above || !sameSize(l, above.size) || l.y - above.y < size * 0.6) return;
+        gaps.push(l.y - above.y);
+        if (above.end > right - size * 4) wrapped.push(l.y - above.y);
+      });
+      const { rough } = lines[0];   // ตำแหน่งจาก OCR คลาดเคลื่อนได้เล็กน้อย
+      let pitch = commonest(wrapped.length > 1 ? wrapped : gaps, rough ? 0.08 : 0.04);
+      if (layout && layout.pitch) {
+        if (wrapped.length < 4) pitch = Math.min(pitch || Infinity, layout.pitch);
+        // ทั้งหน้ามีแต่ย่อหน้าบรรทัดเดียวที่เว้นระยะห่างกัน (เช่น บทละคร): ใช้ค่าของทั้งเอกสาร
+        if (wide > right + size * 2 && pitch > layout.pitch * 1.1) {
+          pitch = layout.pitch;
+          right = wide;
+        }
+      }
+
+      // เอกสารนี้ขึ้นย่อหน้าด้วยการเยื้องหรือเว้นระยะหรือไม่ ดูจากบรรทัดที่ตามหลังบรรทัดสั้นชัดเจน
+      const wideGap = pitch * (rough ? 1.2 : 1.12);
+      const isInset = i => lines[i].start > left + size * 0.7;
+      const isMarkedStart = i => isInset(i) || lines[i].y - lines[i - 1].y > wideGap;
+      const after = lines.map((l, i) => i).slice(1)
+        .filter(i => right - lines[i - 1].end > (right - left) * 0.25);
+      const counts = {
+        starts: after.length,
+        marks: after.filter(isMarkedStart).length,
+        insets: after.filter(isInset).length
+      };
+      const most = key => counts.starts > 2 || !layout
+        ? counts[key] > counts.starts * 0.7 : layout[key];
+
+      const tight = isTight(body.map(l => l.end), right, size);
+      return { size, rough, left, right, pitch, wideGap, nearRight, tight, count: body.length,
+        counts, marked: most("marks"), indented: most("insets"), isMarkedStart };
+    }
+
+    // ค่าที่พบบ่อยที่สุด (ถ้าเสมอกันใช้ค่าน้อย) โดยถือว่าค่าที่ต่างกันเล็กน้อยเป็นค่าเดียวกัน
+    function commonest(values, reach) {
+      let best = 0, votes = 0;
+      for (const value of values) {
+        const same = values.filter(other => Math.abs(other - value) <= value * reach).length;
+        if (same > votes || (same === votes && value < best)) { votes = same; best = value; }
+      }
+      return best;
+    }
+
+    // ค่าร่วมของทั้งเอกสาร: ขนาดตัวอักษรเนื้อหา ความกว้างบรรทัด และระยะบรรทัด
+    function measureLayout(pages) {
+      const size = dominantSize(pages.flat());
+      const columns = pages.flatMap(splitColumns).map(column => measureColumn(column))
+        .filter(frame => sameSize(frame, size));
+      const firm = columns.filter(frame => frame.count >= 8 && frame.nearRight >= 0.35);
+      const widths = firm.map(frame => frame.right - frame.left);
+      const total = key => columns.reduce((sum, { counts }) => sum + counts[key], 0);
+      return {
+        size,
+        marks: total("marks") > total("starts") * 0.7,
+        insets: total("insets") > total("starts") * 0.7,
+        // บรรทัดที่ไม่ได้จัดชิดขวามักสั้นกว่าความกว้างจริงเล็กน้อย จึงใช้ค่ามากสุดในกลุ่มเดียวกัน
+        measure: firm.length
+          ? Math.max(...widths.filter(width => width <= median(widths) + size * 2))
+          : quantile(columns.map(frame => frame.right - frame.left), 0.9),
+        pitch: Math.min(...[0.25, 0.5].map(q => quantile(firm.map(frame => frame.pitch), q)))
+      };
+    }
+
+    // บางช่วงของคอลัมน์มีขอบของตัวเอง เช่น ข้อความยกมา หรือข้อความที่ล้อมรูปภาพ
+    function localFrames(lines, frame) {
+      const em = frame.size;
+      const frames = lines.map(() => frame);
+      // ระยะเยื้องของบรรทัดแรกในย่อหน้า: บรรทัดเต็มขอบที่บรรทัดถัดไปกลับมาชิดซ้าย
+      const indents = lines.filter((l, i) => lines[i + 1] && l.end > frame.right - em * 3 &&
+        l.start - frame.left < em * 6 && lines[i + 1].start <= frame.left + em * 0.4).map(l => l.start);
+
+      for (let from = 0, to = 0; from < lines.length; from = to) {
+        const { start } = lines[from];
+        while (to < lines.length && Math.abs(lines[to].start - start) <= em * 0.4) to++;
+        const inset = start - frame.left;
+        // บทสนทนาหลายบรรทัดติดกันก็เยื้องเท่ากัน แต่เป็นระยะย่อหน้าปกติ ไม่ใช่ข้อความยกมา
+        if (to - from < 3 || inset < em * 0.7 || indents.some(x => Math.abs(x - start) <= em * 0.4)) continue;
+        const ends = lines.slice(from, to).map(l => l.end);
+        const right = Math.max(...ends);
+        if (right > frame.right - inset - em * 4 &&
+            ends.filter(end => end > right - em * 4).length >= ends.length * 0.6) {
+          frames.fill({ ...frame, left: start, right, tight: isTight(ends, right, em) }, from, to);
+        }
+      }
+
+      lines.forEach((l, i) => {
+        // ข้อความล้อมรูป แบบจัดชิดสองด้าน: ใกล้ ๆ นี้มี 3 บรรทัดติดกันที่จบตรงกันพอดี
+        const ends = lines.slice(Math.max(0, i - 4), i + 5).map(other => other.end);
+        const edges = ends.filter((end, k) => end >= l.end - em * 0.25 &&
+          end > frame.left + (frame.right - frame.left) * 0.35 &&
+          k > 1 && Math.abs(ends[k - 1] - end) <= em * 0.25 && Math.abs(ends[k - 2] - end) <= em * 0.25);
+        // แบบชิดซ้ายอย่างเดียว: หลายบรรทัดติดกันสั้นหมด แต่เป็นข้อความต่อเนื่อง (ขึ้นต้นด้วยตัวพิมพ์เล็ก)
+        for (const run of [lines.slice(Math.max(0, i - 5), i + 1), lines.slice(i, i + 6)]) {
+          const edge = Math.max(...run.map(other => other.end));
+          if (run.length === 6 && edge > frame.left + (frame.right - frame.left) * 0.35 &&
+              run.filter(other => /^\p{Ll}/u.test(other.text)).length >= 3) edges.push(edge);
+        }
+        const right = Math.min(...edges);   // ไม่มี = Infinity
+        if (right < frames[i].right - em * 2) {
+          frames[i] = { ...frames[i], right, tight: isTight(ends, right, em) };
+        }
+      });
+      return frames;
+    }
+
+    // จัดชิดขอบทั้งสองด้าน: บรรทัดเต็มจะจบตรงขอบพอดี
+    function isTight(ends, right, em) {
+      return ends.filter(end => Math.abs(end - right) <= em * 0.3).length >= ends.length * 0.4;
+    }
+
+    const thaiWords = typeof Intl.Segmenter === "function"
+      ? new Intl.Segmenter("th", { granularity: "word" }) : null;
+
+    // ความกว้างคร่าว ๆ ของข้อความเทียบกับขนาดตัวอักษร (ตัวแคบ/ตัวกว้าง/ตัวพิมพ์ใหญ่ไม่เท่ากัน)
+    function textWeight(text) {
+      let total = 0;
+      for (const ch of text.replace(THAI_MARKS, "")) {
+        total += /[iljtfrI.,:;!'’‘|()\[\]-]/.test(ch) ? 0.31 : /[mwMW—…]/.test(ch) ? 0.8
+          : ch === " " ? 0.25 : /\p{Lu}/u.test(ch) ? 0.68 : 0.5;
+      }
+      return total;
+    }
+
+    // ที่ว่างอย่างน้อยเท่าใดจึงถือว่าบรรทัดก่อนหน้า "จบก่อนถึงขอบ": พอสำหรับคำแรกของบรรทัดนี้
+    function roomNeeded(line, frame) {
+      const { text } = line, em = frame.size;
+      if (CJK_START.test(text)) return em * 1.6;   // ตัดบรรทัดได้ทุกตัวอักษร เผื่อเครื่องหมายวรรคตอน
+
+      let word = /^\S+/.exec(text)[0];
+      const thai = THAI.test(word);
+      if (thai && thaiWords) {
+        let first = "";
+        for (const part of thaiWords.segment(word.slice(0, 60))) {
+          first += part.segment;
+          if (part.isWordLike) break;
+        }
+        word = first;
+      }
+      const width = (line.end - line.start) * textWeight(word) / textWeight(text);
+      return thai ? width + em * 1.2 : Math.min(width + em * 0.4, frame.tight ? em : Infinity);
+    }
+
+    function isMarked(text) {
+      return BULLET.test(text) || NUMBERED.test(text);
+    }
+
+    // บรรทัดแบบตาราง/สารบัญ (มีช่องว่างกว้างกลางบรรทัด หรือจุดไข่ปลาตามด้วยเลขหน้า)
+    function isTabular(line) {
+      return line.tab > 4 || TOC_LEADER.test(line.text);
+    }
+
+    function linesToBlocks(lines, layout = null) {
+      const blocks = [];
+
+      for (const column of splitColumns(lines)) {
+        const from = blocks.length;
+        const frame = measureColumn(column, layout);
+        const frames = localFrames(column, frame);
+        const em = frame.size;
+        const base = layout && frame.count < 10 ? Math.min(em, layout.size) : em;
+        let block = null;
+
+        // บรรทัดเหนือบรรทัดที่ i ยาวจนคำถัดไปใส่ไม่ลงแล้ว
+        const fullAbove = i => frames[i - 1].right - column[i - 1].end <= roomNeeded(column[i], frames[i - 1]);
+        // บทสนทนา/บทกวี: บรรทัดรอบ ๆ ส่วนใหญ่สั้นและจบประโยคในตัวเอง จึงเป็นย่อหน้าละบรรทัด
+        const closed = column.map((l, i) => i > 0 &&
+          SENTENCE_END.test(column[i - 1].text) && !/^\p{Ll}/u.test(l.text));
+        const alone = closed.map((yes, i) => yes && !fullAbove(i));
+        const standsAlone = i => {
+          const around = [...alone.slice(Math.max(1, i - 3), i), ...alone.slice(i + 1, i + 4)];
+          return closed[i] && around.length >= 3 && around.filter(Boolean).length >= around.length / 2;
+        };
+
+        // บรรทัด l ขึ้นย่อหน้าใหม่หรือไม่ (block = ย่อหน้าที่กำลังต่ออยู่)
+        const startsParagraph = (l, i) => {
+          const above = column[i - 1];
+          const { left, right } = frames[i - 1];
+          const gap = l.y - above.y;
+          const moved = l.start - above.start;
+          const room = right - above.end;
+          const full = fullAbove(i);
+          // ขึ้นต้นด้วยตัวพิมพ์เล็กและบรรทัดก่อนหน้ายังไม่จบประโยค = ยังอยู่กลางประโยค
+          const flows = /^\p{Ll}/u.test(l.text) && !SENTENCE_END.test(above.text) &&
+            room < (right - left) * 0.35;
+
+          if (l.opens || !sameSize(l, above.size)) return true;
+          if (frame.pitch) {
+            if (gap > frame.pitch * 1.3 && !(flows && gap < frame.pitch * 1.8)) return true;
+            if (gap > frame.wideGap && room > em * 0.8 && !flows) return true;
+          }
+          if (isTabular(above) || isTabular(l) || BULLET.test(l.text)) return true;
+          if (NUMBERED.test(l.text) &&
+              (!full || Math.abs(moved) > em * 0.4 || isMarked(block.text))) return true;
+
+          if (block.hang !== undefined) {
+            return l.start < block.hang - em * 0.7 || (!full && !flows);
+          } else if (moved > em * 0.7) {
+            // บรรทัดแรกยื่นออกมา (รายการ/บรรณานุกรม): บรรทัดที่สองเยื้องเข้าแต่ยังเป็นย่อหน้าเดิม
+            const outdented = block.first === above && full && moved < em * 6 &&
+              (isMarked(block.text) || above.start <= left + em * 0.4);
+            if (outdented) block.hang = l.start;
+            if (outdented || !flows) return !outdented;
+          } else if (moved > -em * 0.4 && l.start > frames[i].left + em * 0.7 && !flows) {
+            return true;   // บรรทัดย่อหน้าติดกันสองบรรทัด: บรรทัดบนเป็นย่อหน้าที่จบในบรรทัดเดียว
+          }
+          // เอกสารที่ขึ้นย่อหน้าด้วยการเยื้อง/เว้นระยะ: บรรทัดที่ไม่มีทั้งสองอย่างต่อจากบรรทัดบน
+          // แม้จะเหลือที่ว่างบ้าง (ชื่อเฉพาะและคำทับศัพท์ไทยตัดบรรทัดตามพจนานุกรมไม่ได้)
+          if (frame.marked && !frame.isMarkedStart(i) && room < (right - left) * 0.25) return false;
+          return standsAlone(i) || (!full && !flows);
+        };
+
+        column.forEach((l, i) => {
+          const above = column[i - 1];
+          const large = l.size >= base * (l.rough ? 1.45 : 1.3) && l.text.length < 120;
+          if (block && large && block.type === "h" && !CHAPTER_LINE.test(block.text) &&
+              Math.abs(l.size - above.size) <= l.size * 0.05 && l.y - above.y < l.size * 1.7) {
+            block.text = joinLines(block.text, l.text);   // ชื่อเรื่องที่ยาวหลายบรรทัด
+            return;
+          }
+
+          if (!block || large || block.type === "h" || startsParagraph(l, i)) {
+            const chapter = CHAPTER_LINE.test(l.text) && l.text.length < 80 && !/[.,;]$/.test(l.text) &&
+              l.end - l.start < (frame.right - frame.left) * 0.75;
+            block = { type: large || chapter ? "h" : "p", text: l.text, first: l, left: frames[i].left };
+            blocks.push(block);
+          } else {
+            block.text = joinLines(block.text, l.text);
+          }
+          block.last = l;
+          block.frame = frames[i];
+        });
+        if (joinSplit(blocks[from - 1], blocks[from])) blocks.splice(from, 1);
+      }
       return blocks;
     }
 
+    // ย่อหน้าที่ถูกตัดกลางคัน (ขึ้นคอลัมน์หรือหน้าใหม่): บรรทัดสุดท้ายเต็มขอบ
+    // และบรรทัดแรกของส่วนถัดไปไม่ได้เยื้องเข้า
+    function flowsInto(block, next) {
+      if (!block || !next || !block.last || !next.first) return false;
+      if (block.type !== "p" || next.type !== "p" || isMarked(next.text)) return false;
+      const { last, frame } = block, { first } = next, em = frame.size;
+      if (last.dir !== first.dir || !sameSize(first, last.size)) return false;
+      if (isTabular(last) || isTabular(first)) return false;
+
+      const room = frame.right - last.end;
+      const inset = first.start - next.left;
+      const continues = frame.indented && room < (frame.right - frame.left) * 0.25;
+      if (room > roomNeeded(first, frame) && !continues) {
+        return /^\p{Ll}/u.test(first.text) && !SENTENCE_END.test(last.text);
+      }
+      if (block.hang !== undefined) return inset > em * 0.7 || Math.abs(first.start - block.hang) <= em * 0.4;
+      if (inset > em * 0.7) return false;
+      // ขึ้นต้นด้วยอัญประกาศ = บทสนทนาใหม่ (ภาษาไทยไม่มีเครื่องหมายจบประโยคให้ตรวจ)
+      return !(/^["“‘「『]/.test(next.text) && (SENTENCE_END.test(block.text) || THAI.test(next.text)));
+    }
+
+    function joinSplit(block, next) {
+      if (!flowsInto(block, next)) return false;
+      block.text = joinLines(block.text, next.text);
+      block.last = next.last;
+      block.frame = next.frame;
+      return true;
+    }
+
     // "ok" = ข้อความใช้ได้, "short" = ข้อความน้อย/ไม่มี, "broken" = ฟอนต์เพี้ยนอ่านไม่ออก
-    function textQuality(blocks) {
-      const visible = blocks.map(b => b.text).join("").replace(/\s/g, "");
+    // (ตรวจจากข้อความดิบ ก่อนที่ cleanPdfText จะตัดอักขระควบคุมทิ้ง)
+    function textQuality(lines) {
+      const visible = lines.map(l => l.text).join("").replace(/\s/g, "");
       if (visible.length < 25) return "short";
 
-      const broken = (visible.match(/[\uFFFD\uE000-\uF8FF]/g) || []).length;
-      return broken / visible.length > 0.1 ? "broken" : "ok";
+      const share = pattern => (visible.match(pattern) || []).length / visible.length;
+      if (share(/[\u0000-\u001F\u007F-\u009F\uFFFD\uE000-\uF6FF\uF71B-\uF8FF]/g) > 0.1) return "broken";
+      // PDF ไทยจำนวนมากไม่มีรหัสของวรรณยุกต์/สระบางตัว: หายไปเพียงเล็กน้อยก็อ่านผิดทั้งคำ
+      if (share(/[\u0E00-\u0E7F]/g) > 0.3 &&
+          share(/[\u0000-\u001F\u007F-\u009F\uFFFD\uE000-\uEFFF]/g) > 0.01) return "broken";
+      return "ok";
     }
 
     // หน้านี้มีภาพวาดลงไปหรือไม่ (ใช้แยก "หน้าสแกน" ออกจาก "หน้าชื่อบท/หน้าว่าง")
@@ -2982,8 +3477,8 @@ self.onmessage = async (event) => {
 
     // โหมดอัตโนมัติ: ทำ OCR เมื่อข้อความเพี้ยน หรือข้อความน้อยแต่หน้านั้นมีภาพ
     // หน้าที่มีข้อความน้อยและไม่มีภาพ (หน้าชื่อบท / หน้าว่าง) ไม่ต้องโหลด OCR
-    async function autoNeedsOcr(page, blocks) {
-      const quality = textQuality(blocks);
+    async function autoNeedsOcr(page, lines) {
+      const quality = textQuality(lines);
       if (quality === "ok") return false;
       if (quality === "broken") return true;
       return pageHasImage(page);
@@ -3013,7 +3508,10 @@ self.onmessage = async (event) => {
 
       activeOcrWorker = worker;
       try {
-        await worker.setParameters({ preserve_interword_spaces: "1" });
+        await worker.setParameters({
+          preserve_interword_spaces: "1",
+          tessedit_pageseg_mode: "3"   // แยกคอลัมน์เอง (ค่าเริ่มต้นของ Tesseract.js คือทั้งหน้าเป็นบล็อกเดียว)
+        });
         checkCancelled(request);
       } catch (error) {
         if (activeOcrWorker === worker) {
@@ -3081,47 +3579,48 @@ self.onmessage = async (event) => {
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
 
-      await page.render({ canvasContext: context, viewport }).promise;
+      // intent "print": pdf.js จะไม่ใช้ requestAnimationFrame ซึ่งหยุดทำงานเมื่อสลับไปแท็บอื่น
+      await page.render({ canvasContext: context, viewport, intent: "print" }).promise;
       return canvas;
     }
 
-    function cleanOcrLine(line) {
-      return line
-        .replace(/[ \t]+/g, " ")
-        .replace(/([\u0E00-\u0E7F]) (?=[\u0E00-\u0E7F])/g, "$1")
-        .trim();
+    /* บรรทัดที่ OCR อ่านได้ → รูปแบบเดียวกับบรรทัดจากข้อความใน PDF (หน่วยเป็นพอยต์)
+       จึงใช้กฎย่อหน้าและการตัดหัว/ท้ายกระดาษชุดเดียวกัน
+       ความสูงของกรอบแกว่งตามรูปตัวอักษร จึงใช้ค่ากลางของทั้งหน้าเป็นขนาดตัวอักษร */
+    function ocrLines(rows, height, scale) {
+      const usual = median(rows.map(row => row.y1 - row.y0));
+      return rows.filter(row => row.text).map(row => {
+        const tall = row.y1 - row.y0, middle = (row.y0 + row.y1) / 2;
+        const size = (tall > usual * 1.5 ? tall : usual) * 0.87;
+        return {
+          text: row.text, dir: "ocr", rough: true,
+          start: row.x0 / scale, end: row.x1 / scale, y: middle / scale, size: size / scale,
+          relTop: middle / height, tab: (row.gap || 0) / size
+        };
+      });
     }
 
-    // OpenThai เว้นวรรคถูกต้องอยู่แล้ว จึงไม่ต้องลบช่องว่างระหว่างอักษรไทยแบบ Tesseract
-    const cleanOpenThaiLine = line => line.replace(/\s+/g, " ").trim();
-
-    function ocrTextToBlocks(text, clean = cleanOcrLine) {
-      return text
-        .split(/\n\s*\n/)
-        .map(paragraph => paragraph
-          .split("\n")
-          .map(clean)
-          .filter(Boolean)
-          .reduce((joined, line) =>
-            joined ? joinLines(joined, line) : line, ""))
-        .filter(Boolean)
-        .map(text => ({ type: "p", text }));
+    // spaced = Tesseract คั่นคำไทยด้วยช่องว่างแทบทุกคำ (ภาพไม่ชัด) จึงลบออกทั้งหมด
+    function cleanOcrLine(line, spaced) {
+      let clean = line.replace(/\s+/g, " ").trim()
+        // Tesseract คั่นอักษรจีน/ญี่ปุ่นด้วยช่องว่างทุกตัว
+        .replace(/([\p{Script=Han}\u3000-\u30FF\uFF01-\uFF9F]) (?=[\p{Script=Han}\u3000-\u30FF\uFF01-\uFF9F])/gu, "$1")
+        .replace(/([\u0E48-\u0E4B])[\u0E48-\u0E4B]\u0E32/g, "$1\u0E33");   // อ่าน "น้ำ" เป็น "น้้า"
+      if (spaced) clean = clean.replace(/([\u0E00-\u0E7F]) (?=[\u0E00-\u0E7F])/g, "$1");
+      return cleanPdfText(clean);
     }
 
     async function ocrPage(page, worker) {
       const canvas = await renderPageToCanvas(page);
-      const height = canvas.height || 1;
+      const { height } = canvas, scale = canvas.width / page.getViewport({ scale: 1 }).width;
       try {
         const { data } = await worker.recognize(canvas);
-        const bandLines = [];
-        for (const l of data.lines || []) {
-          if (!l.bbox) continue;
-          const band = bandOf(((l.bbox.y0 + l.bbox.y1) / 2) / height);
-          const text = cleanOcrLine(l.text || "");
-          if (band && text) bandLines.push({ band, text });
-        }
-        const text = data.text || "";
-        return { text, bandLines, blocks: ocrTextToBlocks(text), clean: cleanOcrLine };
+        const lines = (data.lines || []).filter(l => l.bbox && l.text);
+        // วรรคจริงในภาษาไทยคั่นระหว่างวลี (สิบกว่าตัวอักษรขึ้นไป) ไม่ใช่ระหว่างคำ
+        const text = lines.map(l => l.text).join("\n");
+        const count = pattern => (text.match(pattern) || []).length;
+        const spaced = count(/[\u0E01-\u0E4E] +(?=[\u0E01-\u0E4E])/g) * 9 > count(/[\u0E01-\u0E30\u0E32\u0E33\u0E40-\u0E44]/g);
+        return ocrLines(lines.map(l => ({ ...l.bbox, text: cleanOcrLine(l.text, spaced) })), height, scale);
       } finally {
         canvas.width = 0;
         canvas.height = 0;
@@ -3191,21 +3690,29 @@ self.onmessage = async (event) => {
 
     // ไฟล์ของ OpenThai ทั้งหมด (โหลดครั้งเดียวต่อการเปิดหน้า แล้วเก็บไว้ในหน่วยความจำ)
     let openThaiBuffers = null;
+    let openThaiLoaded = 0;       // สัดส่วนที่ดาวน์โหลดแล้ว
+    let openThaiListener = null;  // ผู้ฟังความคืบหน้าล่าสุด (เอกสารที่กำลังเปิดอยู่)
 
     function loadOpenThaiBuffers(onProgress) {
-      if (!openThaiBuffers) {
+      openThaiListener = onProgress;
+      if (openThaiBuffers) {
+        onProgress(openThaiLoaded); // ยังโหลดค้างจากไฟล์ก่อนหน้า: แสดงต่อจากเดิม
+      } else {
+        openThaiLoaded = 0;
         openThaiBuffers = (async () => {
           const keys = Object.keys(OPENTHAI_FILES);
           const total = keys.reduce((sum, k) => sum + OPENTHAI_FILES[k].size, 0);
           const got = {};
-          const report = () => onProgress(
-            keys.reduce((sum, k) => sum + (got[k] || 0), 0) / total);
+          const report = () => {
+            openThaiLoaded = keys.reduce((sum, k) => sum + (got[k] || 0), 0) / total;
+            openThaiListener(openThaiLoaded);
+          };
           const entries = await Promise.all(keys.map(async key => {
-            const buffer = await fetchVerified(OPENTHAI_FILES[key], bytes => {
+            const load = () => fetchVerified(OPENTHAI_FILES[key], bytes => {
               got[key] = bytes;
               report();
             });
-            return [key, buffer];
+            return [key, await load().catch(load)];   // เน็ตหลุดกลางทาง: ลองใหม่หนึ่งครั้ง
           }));
           return Object.fromEntries(entries);
         })();
@@ -3220,22 +3727,23 @@ self.onmessage = async (event) => {
         this.workers = [];
         this.queue = [];
         this.nextId = 1;
+        this.spares = OPENTHAI_SPARES;
         this.closeReason = null;
       }
 
       async start(buffers) {
         const source = document.getElementById("openthaiWorkerSrc").textContent;
-        const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-        try {
-          await Promise.all(Array.from({ length: this.size }, () => this.spawn(url, buffers)));
-        } finally {
-          URL.revokeObjectURL(url);
-        }
+        this.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        this.buffers = buffers;
+        // เครื่องที่หน่วยความจำน้อยอาจเปิดได้ไม่ครบทุก worker: มีตัวเดียวก็ทำงานต่อได้
+        const started = await Promise.allSettled(
+          Array.from({ length: this.size }, () => this.spawn()));
+        if (!started.some(result => result.status === "fulfilled")) throw started[0].reason;
       }
 
-      spawn(url, buffers) {
+      spawn() {
         return new Promise((resolve, reject) => {
-          const worker = new Worker(url);
+          const worker = new Worker(this.url);
           // เก็บ worker ตั้งแต่สร้าง เพื่อให้ยกเลิกได้แม้ยังโหลดโมเดลไม่เสร็จ
           const slot = { worker, busy: null, rejectInit: reject };
           this.workers.push(slot);
@@ -3246,25 +3754,41 @@ self.onmessage = async (event) => {
               slot.rejectInit = null;
               resolve();
               this.pump();
-            } else if (msg.type === "result" || msg.type === "error") {
+            } else if (msg.type === "result") {
               const job = slot.busy;
               slot.busy = null;
-              if (job) {
-                if (msg.type === "result") job.resolve(msg.result);
-                else job.reject(new Error("OPENTHAI_FAILED: " + msg.message));
-              } else if (msg.type === "error") {
-                reject(new Error("OPENTHAI_INIT_FAILED: " + msg.message));
-              }
+              this.spares = OPENTHAI_SPARES;
+              if (job) job.resolve(msg.result);
               this.pump();
+            } else if (msg.type === "error") {
+              this.retire(slot, new Error("OPENTHAI_FAILED: " + msg.message));
             }
           };
           worker.onerror = event => {
             event.preventDefault();
-            this.terminate(new Error("OPENTHAI_FAILED: " + (event.message || "worker error")));
+            this.retire(slot, new Error("OPENTHAI_FAILED: " + (event.message || "worker error")));
           };
           // สำเนาของ buffer ให้แต่ละ worker (ต้นฉบับเก็บไว้สร้าง worker รอบหน้า)
-          worker.postMessage({ type: "init", buffers, wasmUrl: OPENTHAI_FILES.ortWasm.url });
+          worker.postMessage({
+            type: "init", buffers: this.buffers, wasmUrl: OPENTHAI_FILES.ortWasm.url
+          });
         });
+      }
+
+      // worker ที่เกิดข้อผิดพลาดอาจใช้ต่อไม่ได้ (เช่น หน่วยความจำของ WASM เต็ม)
+      // จึงปิดเฉพาะตัวนั้นแล้วสร้างตัวใหม่แทน หน้าที่ worker ตัวอื่นกำลังอ่านไม่เสียไปด้วย
+      retire(slot, error) {
+        if (!this.workers.includes(slot)) return;
+        this.workers = this.workers.filter(other => other !== slot);
+        slot.worker.terminate();
+        if (slot.busy) slot.busy.reject(error);
+        if (slot.rejectInit) {
+          slot.rejectInit(error);
+        } else if (this.spares > 0) {
+          this.spares--;
+          this.spawn().catch(() => {});
+        }
+        if (!this.workers.length) this.terminate(error);
       }
 
       // imageData: ImageData ของหน้าที่เรนเดอร์แล้ว (buffer จะถูกโอนให้ worker)
@@ -3301,6 +3825,7 @@ self.onmessage = async (event) => {
         for (const job of this.queue) job.reject(reason);
         this.workers = [];
         this.queue = [];
+        URL.revokeObjectURL(this.url);
       }
     }
 
@@ -3342,64 +3867,9 @@ self.onmessage = async (event) => {
       return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : 0;
     }
 
-    /* แถวที่ OpenThai อ่านได้ → ข้อความแบ่งย่อหน้า (บรรทัดว่างคั่น)
-       ขึ้นย่อหน้าใหม่เมื่อ: เปลี่ยนคอลัมน์/บล็อก, ช่องว่างแนวตั้งกว้างกว่าปกติ,
-       บรรทัดย่อหน้า (เยื้องเข้า) หรือบรรทัดก่อนหน้าจบสั้น (ไม่ถึงขอบขวา) */
-    function openThaiToOcrResult(result) {
-      const rows = result.rows || [];
-      const hline = result.hline || 1;
-      const height = result.height || 1;
-
-      const extent = new Map();
-      for (const row of rows) {
-        if (!extent.has(row.block)) extent.set(row.block, { lefts: [], rights: [] });
-        extent.get(row.block).lefts.push(row.x0);
-        extent.get(row.block).rights.push(row.x1);
-      }
-      for (const e of extent.values()) {
-        e.left = quantile(e.lefts, 0.15);
-        e.right = quantile(e.rights, 0.85);
-      }
-
-      const gapsInBlock = [];
-      rows.forEach((row, i) => {
-        const prev = rows[i - 1];
-        if (prev && prev.block === row.block) gapsInBlock.push(row.y0 - prev.y1);
-      });
-      const usualGap = gapsInBlock.length ? quantile(gapsInBlock, 0.5) : 0;
-      // เอกสารที่เว้นบรรทัดกว้างสม่ำเสมอ เช่น รายการในแบบฟอร์ม
-      // อาจมีช่องว่างขนาดเกือบหนึ่งบรรทัดทุกแถว
-      const paragraphGap = Math.min(0.85 * hline, Math.max(0.65 * hline, 1.7 * usualGap));
-
-      const out = [];
-      rows.forEach((row, i) => {
-        const prev = rows[i - 1];
-        const e = extent.get(row.block);
-        const width = Math.max(1, e.right - e.left);
-        const newParagraph = !prev ||
-          prev.block !== row.block ||
-          row.y0 - prev.y1 > paragraphGap ||
-          row.x0 - e.left > 0.9 * hline ||
-          prev.x1 < e.left + 0.8 * width;
-        if (newParagraph && out.length) out.push("");
-        out.push(row.text);
-      });
-
-      const text = out.join("\n");
-      const bandLines = rows
-        .map(row => ({ band: bandOf(((row.y0 + row.y1) / 2) / height), text: cleanOpenThaiLine(row.text) }))
-        .filter(item => item.band && item.text);
-
-      return {
-        text,
-        bandLines,
-        blocks: ocrTextToBlocks(text, cleanOpenThaiLine),
-        clean: cleanOpenThaiLine
-      };
-    }
-
     async function openThaiPage(page, pool) {
       const canvas = await renderPageToCanvas(page, true);
+      const scale = canvas.width / page.getViewport({ scale: 1 }).width;
       let imageData;
       try {
         imageData = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
@@ -3407,12 +3877,13 @@ self.onmessage = async (event) => {
         canvas.width = 0;
         canvas.height = 0;
       }
-      return openThaiToOcrResult(await pool.read(imageData));
+      const { rows, height } = await pool.read(imageData);
+      return ocrLines(rows.map(row => ({ ...row, text: row.text.replace(/\s+/g, " ").trim() })), height, scale);
     }
 
     /* เลือกเครื่อง OCR: OpenThai สำหรับไทย/อังกฤษ (ค่าเริ่มต้น), Tesseract สำหรับภาษาอื่น
        หรือเมื่อโหลด OpenThai ไม่สำเร็จ
-       คืนค่า { name, concurrency, ocr(page, number, total), close(), note } */
+       คืนค่า { name, concurrency, ocr(page, number, total) → บรรทัด, close(), note } */
     async function createOcrEngine(request, pages) {
       const wantOpenThai = $("ocrEngine").value === "openthai" &&
         OPENTHAI_LANGS.includes($("ocrLang").value);
@@ -3423,7 +3894,7 @@ self.onmessage = async (event) => {
           const pool = await createOpenThaiPool(request, pages);
           return {
             name: "OpenThai",
-            concurrency: pool.size,
+            get concurrency() { return pool.workers.length || 1; },
             note,
             ocr: page => openThaiPage(page, pool),
             close: () => {
@@ -3467,8 +3938,11 @@ self.onmessage = async (event) => {
        1) เป็นเลขหน้าล้วน ๆ หรือ
        2) ซ้ำกันในหลายหน้า (ไม่นับตัวเลข เช่น "บทที่ 1" = "บทที่ 2") */
     const HF_BAND = 0.08;
-    const PAGE_NUMBER_ONLY =
-      /^[-–—•\s]*(?:(?:page|หน้า)\s*)?[0-9๐-๙]{1,4}(?:\s*(?:\/|of|จาก)\s*[0-9๐-๙]{1,4})?[-–—•\s]*$/i;
+    // เลขหน้า: ตัวเลข เลขโรมันตัวเล็ก (ii, xiv) หรือพยัญชนะตัวเดียว (ก ข ค) ของหน้าต้นเล่ม
+    const PAGE_NUMBER = "[0-9๐-๙]{1,4}|(?=[ivxl])(?:xl|l?x{0,3})(?:ix|iv|v?i{0,3})|[ก-ฮ]";
+    const PAGE_NUMBER_ONLY = new RegExp(
+      `^[-–—•\\s]*(?:(?:[Pp]age|PAGE|หน้า)\\s*)?(?:${PAGE_NUMBER})` +
+      "(?:\\s*(?:/|of|จาก)\\s*[0-9๐-๙]{1,4})?[-–—•\\s]*$");
 
     // relTop: 0 = ขอบบนของหน้า, 1 = ขอบล่าง
     function bandOf(relTop) {
@@ -3481,16 +3955,6 @@ self.onmessage = async (event) => {
       return text.toLowerCase().replace(/[0-9๐-๙]+/g, "#").replace(/\s+/g, " ").trim();
     }
 
-    function bandItemsOf(record) {
-      if (record.ocr) return record.ocr.bandLines;
-      const items = [];
-      for (const l of record.lines) {
-        const band = bandOf(l.relTop);
-        if (band) items.push({ band, text: l.text });
-      }
-      return items;
-    }
-
     function buildHeaderFooterFilter(records) {
       const total = records.length;
       const minCount = Math.max(2, Math.ceil(total * 0.4));
@@ -3498,9 +3962,10 @@ self.onmessage = async (event) => {
 
       for (const record of records) {
         const seen = new Set();
-        for (const item of bandItemsOf(record)) {
-          const key = item.band + "|" + lineSignature(item.text);
-          if (seen.has(key)) continue;
+        for (const l of record.lines) {
+          const band = bandOf(l.relTop);
+          const key = band + "|" + lineSignature(l.text);
+          if (!band || seen.has(key)) continue;
           seen.add(key);
           counts.set(key, (counts.get(key) || 0) + 1);
         }
@@ -3513,45 +3978,6 @@ self.onmessage = async (event) => {
         return total >= 2 &&
           (counts.get(band + "|" + lineSignature(clean)) || 0) >= minCount;
       };
-    }
-
-    /* ตัดหัว/ท้ายกระดาษจากข้อความ OCR ตาม "ตำแหน่ง"
-       บรรทัดในแถบบนจะอยู่ต้นข้อความ และแถบล่างอยู่ท้ายข้อความ จึงตรวจเฉพาะ
-       N บรรทัดแรก/สุดท้าย (N = จำนวนบรรทัดในแถบนั้น) — บรรทัดเนื้อหากลางหน้า
-       ที่บังเอิญข้อความตรงกันจะไม่ถูกลบ */
-    function stripOcrHeaderFooter(ocr, isHeaderFooter) {
-      const lines = ocr.text.split("\n");
-      const clean = ocr.clean || cleanOcrLine;
-      const drop = new Set();
-
-      const scan = (band, order) => {
-        const bandItems = ocr.bandLines.filter(item => item.band === band);
-        const targets = bandItems
-          .filter(item => isHeaderFooter(band, item.text))
-          .map(item => item.text);
-        if (!targets.length) return;
-
-        let budget = bandItems.length;
-        for (const index of order) {
-          if (budget <= 0) break;
-          const text = clean(lines[index]);
-          if (!text) continue;
-          budget--;
-          const at = targets.indexOf(text);
-          if (at >= 0) {
-            drop.add(index);
-            targets.splice(at, 1);
-          }
-        }
-      };
-
-      const forward = lines.map((_, i) => i);
-      scan("top", forward);
-      scan("bottom", forward.slice().reverse());
-
-      return drop.size
-        ? lines.filter((_, i) => !drop.has(i)).join("\n")
-        : ocr.text;
     }
 
     /* ================= ไดอะล็อกรหัสผ่าน PDF ================= */
@@ -3581,32 +4007,129 @@ self.onmessage = async (event) => {
     /* ================= แปลงไฟล์ ================= */
 
     /* ================= ตัดส่วนที่ไม่ใช่เนื้อหา (สารบัญ / หน้ารูป ช่วงต้นเล่ม) =================
-       ใช้เกณฑ์แบบระมัดระวัง และดูเฉพาะช่วงต้นของเอกสารเท่านั้น */
+       ดูเฉพาะช่วงต้นของเอกสาร และหยุดทันทีที่เนื้อหาเริ่ม: ถ้าไม่แน่ใจให้เก็บไว้
+       เพราะสารบัญที่เหลืออยู่แค่รก แต่เนื้อหาที่ถูกตัดไปผู้อ่านจะไม่รู้เลยว่าหาย */
     const TOC_TITLE =
-      /^\s*(สารบัญ(?:เรื่อง|ตาราง|ภาพ|รูป|รูปภาพ|แผนภูมิ)?|table of contents|contents|list of (?:figures|tables)|index of (?:figures|tables))\s*:?\s*$/i;
-    const TOC_LEADER = /(?:\.{3,}|…|·{3,}|‧{3,}|_{3,})\s*(?:\d{1,4}|[ivxlc]{1,6})\s*$/i;
+      /^\s*(?:สารบัญ(?:เรื่อง|ตาราง|ภาพ|รูป|รูปภาพ|แผนภูมิ|บท)?|(?:table of )?contents|list of (?:figures|tables|illustrations)|index of (?:figures|tables)|目录|目錄|目次|목차|차례)\s*(?:\(?(?:ต่อ|continued)\)?)?\s*:?\s*$/i;
+    // จุดไข่ปลาตามด้วยเลขหน้า พบเฉพาะในสารบัญ
+    const TOC_LEADER = /(?:(?:[.·‧_]\s?){3,}|(?:…\s?){2,})\s*([\d๐-๙]{1,4}|[ivxlc]{1,6})\s*$/i;
+    const TOC_PAGE = new RegExp(`^.*[^\\s…][\\s…]+(${PAGE_NUMBER})$`);
     const TOC_NUMBERED =
-      /^(?:\d+(?:\.\d+)*[.)]?\s|บทที่\s*\d+|chapter\s+\d+|ภาคผนวก|appendix|[ivx]+\.\s)/i;
-    const TOC_PAGE_END = /\s\d{1,4}$/;
+      /^(?:\(?[\d๐-๙]+(?:\.[\d๐-๙]+)*[.)]?\s|[ivx]+\.\s|ภาคผนวก|คำนำ|บทนำ|บทส่งท้าย|appendix|preface|prologue|epilogue|introduction)/i;
+    // "บทที่ 1 ลมหนาว" → คำนำหน้า เลขบท ชื่อบท
+    const CHAPTER_LABEL =
+      /^(chapter|part|book|volume|vol\.?|episode|บทที่|ตอนที่|ภาคที่|เล่มที่|บท|ตอน|ภาค|เล่ม)\s*([\d๐-๙]{1,4})(?![\d๐-๙])\s*[.:]?\s*(.*)$/i;
 
-    // loose = ใช้เมื่อเจอหัวข้อ "สารบัญ" แล้ว (บรรทัดที่ลงท้ายด้วยเลขหน้าก็นับ)
-    function isTocEntry(text, loose = false) {
+    const numberOf = digits =>
+      Number(digits.replace(/[๐-๙]/g, d => d.charCodeAt(0) - 0x0E50)) || 0;   // เลขโรมัน/ตัวอักษร = 0
+
+    /* ข้อความนี้เป็นรายการสารบัญหรือไม่ (toc = สิ่งที่พบมาแล้วในสารบัญเดียวกัน)
+       titled = อยู่ใต้หัวข้อ "สารบัญ" จึงไม่ต้องมีเลขบทนำหน้า */
+    function isTocEntry(text, toc, titled) {
       const t = text.replace(/\s+/g, " ").trim();
-      if (t.length < 3 || t.length > (loose ? 120 : 160)) return false;
-      if (TOC_LEADER.test(t)) return true;
-      if (loose) return TOC_PAGE_END.test(t);
-      return TOC_NUMBERED.test(t) && TOC_PAGE_END.test(t);
+      if (t.length > 160) return false;
+
+      const [, kind = "", chapter = "", title = ""] = CHAPTER_LABEL.exec(t) || [];
+      const leader = TOC_LEADER.exec(t);
+      // ตัวเลขใน "บทที่ 1" คือเลขบท ไม่ใช่เลขหน้า
+      const match = leader || (kind && !title ? null : TOC_PAGE.exec(t));
+      const page = match ? numberOf(match[1]) : 0;
+      // เลขหน้าเรียงจากน้อยไปมาก ต่างจากตัวเลขท้ายประโยค เช่น อายุ หรือปี พ.ศ.
+      const inOrder = page >= toc.page && page <= Math.max(toc.page, toc.last) + 600;
+
+      if (match && (titled
+        ? leader || inOrder
+        : inOrder && (leader || kind || TOC_NUMBERED.test(t) || CHAPTER_LINE.test(t)))) {
+        toc.page = Math.max(toc.page, page);
+        toc.last = Math.max(toc.last, page);
+        if (leader) toc.firm++;
+      } else {
+        // สารบัญที่ไม่มีเลขหน้า: เลขบทต้องเรียงต่อกัน
+        const before = toc.chapters[kind];
+        if (!titled || !kind) return false;
+        if (before === undefined ? toc.page : numberOf(chapter) !== before + 1) return false;
+      }
+      if (kind) toc.chapters[kind] = numberOf(chapter);
+      return true;
     }
 
-    function looksLikeTocPage(texts) {
-      const lines = texts.map(t => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-      if (lines.length < 4) return false;
+    /* หาช่วงของสารบัญในลำดับข้อความ (บล็อกของ DOCX หรือบรรทัดของหน้า PDF)
+       items: { texts, sure, heading } — sure = เป็นลิงก์ภายในทั้งบรรทัด จึงเป็นรายการแน่นอน
+       สารบัญต้องเริ่มในช่วง start ถึง limit · previous: สารบัญท้ายหน้าก่อนที่อาจต่อมาหน้านี้
+       คืน { from, to, toc } หรือ null */
+    function findToc(items, start = 0, limit = items.length, previous = null) {
+      const isTitle = text => TOC_TITLE.test(text);
+      const keyOf = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+      const newToc = () => ({ page: 0, last: 0, firm: 0, chapters: {}, keys: [] });
+      const accepts = (item, texts, toc, titled) => {
+        const trial = { ...toc, chapters: { ...toc.chapters } };
+        const hits = texts.filter(text => isTocEntry(text, trial, titled)).length;
+        if (!item.sure && hits < texts.length * 0.6) return false;
+        toc.keys.push(...texts.map(keyOf));
+        Object.assign(toc, trial);
+        return true;
+      };
 
-      const hasTitle = lines.slice(0, 3).some(l => TOC_TITLE.test(l));
-      const entries = lines.filter(l => isTocEntry(l, hasTitle)).length;
-      const ratio = entries / lines.length;
+      const next = test => items.findIndex((item, i) => i >= start && i < limit && test(item));
 
-      return (hasTitle && ratio >= 0.3) || (lines.length >= 6 && ratio >= 0.5);
+      while (start < limit) {
+        const titleAt = next(item => item.texts.some(isTitle));
+        const titled = titleAt >= 0 || !!previous;
+        const from = previous ? start : titled ? titleAt
+          : next(item => item.texts.length && accepts(item, item.texts, newToc(), false));
+        if (from < 0) return null;
+
+        const toc = previous ? { ...previous.toc, firm: 0 } : newToc();
+        let to = -1, count = 0, between = 0, misses = 0;
+
+        for (let i = from; i < items.length && misses < 3; i++) {
+          const texts = items[i].texts.filter(text => !isTitle(text));
+          if (texts.length < items[i].texts.length) {   // สารบัญใหม่ เช่น "สารบัญภาพ" เลขหน้านับใหม่
+            toc.page = 0;
+            toc.chapters = {};
+          }
+          if (!texts.length) continue;
+
+          // เจอชื่อที่อยู่ในสารบัญแล้วซ้ำอีกครั้ง = หัวข้อของเนื้อหาจริง
+          const key = keyOf(texts[0]);
+          if (!items[i].sure && key.length > 2 && toc.keys.some(known => known.includes(key))) break;
+
+          if (accepts(items[i], texts, toc, titled)) {
+            to = i;
+            count += texts.length;
+            between += misses;
+            misses = 0;
+            if (items[i].sure) toc.firm++;
+            continue;
+          }
+          if (items[i].heading || texts.join(" ").length > 120) break;   // เนื้อหาเริ่มแล้ว
+          misses++;   // รายการที่ขึ้นบรรทัดใหม่กลางชื่อ หรือชื่อภาคที่ไม่มีเลขหน้า
+        }
+
+        const needed = !titled ? 5 : toc.firm ? 1 : toc.last && !previous ? 2 : 3;
+        if (count >= needed && (titled && toc.firm || between <= count / 2)) return { from, to, toc };
+        if (previous) return null;
+        start = from + 1;   // ไม่ใช่สารบัญ มองหาต่อจากตรงนี้
+      }
+      return null;
+    }
+
+    // ตัดสารบัญช่วงต้นเล่มออกจากบรรทัดของ PDF คืนจำนวนหน้าที่ตัด
+    function stripPdfToc(records) {
+      let previous = null, stripped = 0;
+      for (const record of records) {
+        const items = record.lines.map(({ text }) => ({ texts: PAGE_NUMBER_ONLY.test(text) ? [] : [text] }));
+        const found = findToc(items, 0, items.length, previous);
+        // สารบัญยาวถึงท้ายหน้า: หน้าถัดไปอาจต่อโดยไม่มีหัวข้อ
+        previous = found && found.to >= items.length - 3 ? found : null;
+        if (!found) continue;
+
+        record.lines.splice(found.from, found.to - found.from + 1);
+        // เหลือแค่หัว/ท้ายกระดาษ: ไม่ต้องแสดงหน้านี้
+        record.skip = record.lines.every(l => bandOf(l.relTop) || PAGE_NUMBER_ONLY.test(l.text));
+        stripped++;
+      }
+      return stripped;
     }
 
     // สุ่มดูหน้านอกช่วงต้นเล่ม ว่าเอกสารนี้เป็น PDF ที่มีข้อความจริงหรือเป็นภาพสแกนทั้งเล่ม
@@ -3639,66 +4162,47 @@ self.onmessage = async (event) => {
       const limit = Math.min(blocks.length,
         Math.max(30, Math.ceil(blocks.length * 0.25)));
 
-      const textOf = el => el.textContent.replace(/\s+/g, " ").trim();
-      const entriesOf = el => /^(UL|OL)$/.test(el.tagName)
-        ? [...el.querySelectorAll("li")].map(textOf).filter(Boolean)
-        : [textOf(el)].filter(Boolean);
-
-      const isEntryBlock = (el, loose) => {
-        if (el.querySelector("img") && !textOf(el)) return true;
-        const items = entriesOf(el);
-        if (!items.length) return true; // บล็อกว่าง
-        const hits = items.filter(t => isTocEntry(t, loose)).length;
-        return hits / items.length >= 0.6;
+      // บรรทัดข้อความในบล็อก: ข้อของรายการ แถวของตาราง หรือบรรทัดที่คั่นด้วย <br>
+      const rowsOf = el => el.matches("ul, ol") ? [...el.querySelectorAll("li")]
+        : el.matches("table") ? [...el.rows] : [el];
+      const textsOf = el => rowsOf(el).flatMap(row => {
+        const copy = row.cloneNode(true);
+        copy.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+        return row.matches("tr") ? [...copy.cells].map(cell => cell.textContent.trim()).join("\t")
+          : copy.textContent.split("\n");
+      }).map(text => text.trim()).filter(Boolean);
+      // ทั้งบรรทัดเป็นลิงก์ไปยังตำแหน่งในเอกสารเดียวกัน (สารบัญของ Google Docs)
+      const isLink = row => {
+        const links = [...row.querySelectorAll('a[href^="#"]')].map(a => a.textContent).join("");
+        return links.length > row.textContent.trim().length * 0.8 && links.length > 1;
       };
 
-      const remove = new Set();
+      const items = blocks.map(el => ({
+        texts: textsOf(el),
+        sure: el.matches(".docx-toc") || rowsOf(el).every(isLink),
+        heading: /^H[1-6]$/.test(el.tagName)
+      }));
 
-      // 1) หัวข้อ "สารบัญ" + รายการที่ตามมา
-      let i = 0;
-      while (i < limit) {
-        if (TOC_TITLE.test(textOf(blocks[i]))) {
-          remove.add(blocks[i]);
-          let j = i + 1, lastEntry = i, misses = 0;
-          while (j < blocks.length && misses < 2) {
-            if (isEntryBlock(blocks[j], true)) { lastEntry = j; misses = 0; }
-            else misses++;
-            j++;
-          }
-          for (let k = i + 1; k <= lastEntry; k++) remove.add(blocks[k]);
-          i = lastEntry + 1;
-        } else {
-          i++;
-        }
+      const remove = new Set(blocks.filter(el => el.matches(".docx-toc")));
+      for (let found; (found = findToc(items, found ? found.to + 1 : 0, limit));) {
+        blocks.slice(found.from, found.to + 1).forEach(el => remove.add(el));
       }
 
-      // 2) ไม่มีหัวข้อ แต่มีรายการแบบสารบัญต่อกัน 5 บรรทัดขึ้นไป
-      let run = [];
-      for (let k = 0; k < limit; k++) {
-        const el = blocks[k];
-        if (!remove.has(el) && entriesOf(el).length && isEntryBlock(el, false)) {
-          run.push(el);
-        } else {
-          if (run.length >= 5) run.forEach(x => remove.add(x));
-          run = [];
-        }
-      }
-      if (run.length >= 5) run.forEach(x => remove.add(x));
-
-      // 3) บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
-      //    หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
-      //    เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
+      // บล็อกที่มีแต่รูปที่อยู่ "ต้นเอกสาร" ก่อนเจอเนื้อหาจริง (หน้าปก)
+      // หยุดทันทีเมื่อเจอบล็อกที่มีข้อความและไม่ได้ถูกตัดไปแล้ว
+      // เพื่อไม่ให้รูปประกอบในเนื้อหาหายไป
       for (let k = 0; k < limit; k++) {
         const el = blocks[k];
         if (remove.has(el)) continue;
-        if (el.querySelector("img") && !textOf(el)) {
+        if (el.querySelector("img") && !items[k].texts.length) {
           remove.add(el);
-        } else if (textOf(el)) {
+        } else if (items[k].texts.length) {
           break;
         }
       }
 
       remove.forEach(el => el.remove());
+      if (!template.content.textContent.trim()) return { html, removed: 0 };   // ทั้งไฟล์มีแต่ส่วนที่จะตัด
       return { html: template.innerHTML, removed: remove.size };
     }
 
@@ -3722,11 +4226,18 @@ self.onmessage = async (event) => {
       if (!window.mammoth) throw new Error("LIBRARY_LOAD_FAILED");
 
       const stripImages = $("docxStripImages").checked;
+      const skipFront = $("skipFrontMatter").checked;
 
       setProgress(0.35, "กำลังเปิดไฟล์ Word…", file.name);
       const buffer = await file.arrayBuffer();
 
-      const options = {};
+      const options = {
+        idPrefix: "doc-",   // ชื่อบุ๊กมาร์กต้องไม่ซ้ำกับ id ของหน้านี้ เช่น "audioPanel"
+        styleMap: skipFront ? [
+          "p[style-name^='toc '] => p.docx-toc:fresh",
+          "p[style-name='table of figures'] => p.docx-toc:fresh"
+        ] : []
+      };
       if (stripImages) {
         // ไม่อ่านข้อมูลรูป (ไม่แปลงเป็น base64) เพื่อให้เร็วขึ้นและเบาลง
         options.convertImage = mammoth.images.imgElement(
@@ -3735,10 +4246,10 @@ self.onmessage = async (event) => {
       }
 
       const result = await mammoth.convertToHtml({ arrayBuffer: buffer }, options);
-      let html = stripImages ? stripDocxImages(result.value) : result.value;
+      let html = normalizeThai(stripImages ? stripDocxImages(result.value) : result.value);
 
       let skippedParts = 0;
-      if ($("skipFrontMatter").checked) {
+      if (skipFront) {
         const trimmed = stripDocxFrontMatter(html);
         html = trimmed.html;
         skippedParts = trimmed.removed;
@@ -3769,7 +4280,8 @@ self.onmessage = async (event) => {
         data,
         cMapUrl: PDFJS_BASE + "cmaps/",
         cMapPacked: true,
-        standardFontDataUrl: PDFJS_BASE + "standard_fonts/"
+        standardFontDataUrl: PDFJS_BASE + "standard_fonts/",
+        isEvalSupported: false   // ปิดช่องโหว่ CVE-2024-4367 (ฟอนต์ใน PDF สั่งรันสคริปต์ได้)
       });
 
       activePdfTask = task;
@@ -3811,9 +4323,20 @@ self.onmessage = async (event) => {
       let skipped = 0;
       const records = [];
       let engine = null;
+      let engineFailed = false;  // เปิดเครื่อง OCR ไม่ได้: ใช้ข้อความที่มีในไฟล์ต่อ
+      let lastError = null;      // ข้อผิดพลาดล่าสุดของหน้าที่อ่านไม่สำเร็จ
       let ocrCount = 0;
       let pagesDone = 0;  // งาน OCR อาจเสร็จไม่เรียงตามเลขหน้า
       const inflight = [];   // OCR ที่กำลังทำอยู่ (OpenThai ทำหลายหน้าพร้อมกัน)
+
+      // หน้าเดียวหรือเครื่อง OCR มีปัญหา ไม่ทำให้หน้าอื่นที่อ่านได้หายไปด้วย
+      const pageFailed = (record, error) => {
+        checkCancelled(request);
+        if (error && error.name === "AbortError") throw error;
+        console.warn(`อ่านหน้า ${record.number} ไม่สำเร็จ`, error);
+        lastError = error;
+        record.failed = true;
+      };
 
       try {
         for (let number = 1; number <= total; number++) {
@@ -3824,74 +4347,87 @@ self.onmessage = async (event) => {
             `หน้า ${number} / ${total}`
           );
 
-          const page = await pdf.getPage(number);
-          let lines = [];
-          let blocks = [];
+          const record = { number, lines: [], ocr: false };
+          let page = null;
+          let needsOcr = mode === "ocr";
+          let damaged = false;   // มีข้อความ แต่ฟอนต์ไม่ได้เก็บรหัสตัวอักษรไว้ครบ
 
-          // อ่านเฉพาะข้อความ (ไม่ดึงรูปภาพจาก PDF)
-          if (mode !== "ocr") {
-            const textContent = await page.getTextContent();
-            lines = textItemsToLines(textContent.items);
+          try {
+            page = await pdf.getPage(number);
 
-            const [, minY, , maxY] = page.view;
-            const height = (maxY - minY) || 1;
-            lines.forEach(l => { l.relTop = 1 - (l.y - minY) / height; });
-
-            blocks = linesToBlocks(lines);
-
-            if (skipFront && number <= frontLimit) {
-              const isToc = looksLikeTocPage(lines.map(l => l.text));
-              // เอกสารมีข้อความจริง แต่หน้าต้นเล่มไม่มีข้อความ = หน้ารูป/หน้าว่าง
-              // ส่วนที่มีข้อความสั้น เช่นชื่อบทหรือคำอุทิศ ยังเป็นเนื้อหาของหนังสือ
-              const isImagePage = mode === "auto" && textBased && blocks.length === 0;
-
-              if (isToc || isImagePage) {
-                skipped++;
-                pagesDone++;
-                page.cleanup();
-                records.push({ number, skip: true });
-                continue;
-              }
+            // อ่านเฉพาะข้อความ (ไม่ดึงรูปภาพจาก PDF)
+            if (mode !== "ocr") {
+              record.lines = textItemsToLines(await page.getTextContent(), page.getViewport({ scale: 1 }));
+              damaged = textQuality(record.lines) === "broken";
+              needsOcr = mode === "auto" && await autoNeedsOcr(page, record.lines);
             }
-          }
-
-          if (mode === "ocr" || (mode === "auto" && await autoNeedsOcr(page, blocks))) {
-            checkCancelled(request);
-            if (!engine) engine = await createOcrEngine(request, total - number + 1);
-            checkCancelled(request);
-            setProgress(pagesDone / total, `กำลังทำ OCR (${engine.name})…`,
-              `หน้า ${number} / ${total}`);
-
-            // จองตำแหน่งไว้ตามลำดับหน้า แล้วเติมผล OCR เมื่อเสร็จ
-            const record = { number, lines, ocr: null };
+          } catch (error) {
+            pageFailed(record, error);
             records.push(record);
-
-            const job = engine.ocr(page, number, total).then(result => {
-              if (skipFront && number <= frontLimit &&
-                  looksLikeTocPage(result.text.split("\n"))) {
-                record.skip = true;
-                skipped++;
-              } else if (mode === "ocr" || result.blocks.length) {
-                record.ocr = result;
-                record.lines = [];
-                ocrCount++;
-              }
-              pagesDone++;
-              if (request === fileRequest) {
-                setProgress(pagesDone / total, `กำลังทำ OCR (${engine.name})…`,
-                  `เสร็จแล้ว ${pagesDone} จาก ${total} หน้า`);
-              }
-            }).finally(() => page.cleanup());
-            job.catch(() => {}); // ข้อผิดพลาดจะถูกจัดการตอน await ด้านล่าง
-            inflight.push(job);
-
-            if (inflight.length >= engine.concurrency) await inflight.shift();
+            pagesDone++;
             continue;
           }
 
-          page.cleanup();
-          pagesDone++;
-          records.push({ number, lines, ocr: null });
+          // เอกสารมีข้อความจริง แต่หน้าต้นเล่มไม่มีข้อความ = หน้ารูป/หน้าว่าง
+          // ส่วนที่มีข้อความสั้น เช่นชื่อบทหรือคำอุทิศ ยังเป็นเนื้อหาของหนังสือ
+          if (textBased && number <= frontLimit && !record.lines.some(l => cleanPdfText(l.text))) {
+            skipped++;
+            pagesDone++;
+            page.cleanup();
+            continue;
+          }
+
+          if (needsOcr && !engine && !engineFailed) {
+            checkCancelled(request);
+            try {
+              engine = await createOcrEngine(request, total - number + 1);
+            } catch (error) {
+              if (mode === "ocr") throw error;
+              pageFailed(record, error);
+              engineFailed = true;
+            }
+          }
+
+          records.push(record); // จองตำแหน่งตามลำดับหน้า แล้วเติมผล OCR เมื่อเสร็จ
+          if (!needsOcr || engineFailed) {
+            record.failed = needsOcr;
+            page.cleanup();
+            pagesDone++;
+            continue;
+          }
+
+          checkCancelled(request);
+          const title = `กำลังทำ OCR (${engine.name})…`;
+          const hint = damaged ? " · ข้อความในไฟล์เสียหาย จึงอ่านจากภาพหน้าแทน" : "";
+          setProgress(pagesDone / total, title, `หน้า ${number} / ${total}${hint}`);
+
+          const read = () => engine.ocr(page, number, total);
+          const job = read()
+            .catch(error => {
+              checkCancelled(request);
+              if (error && error.name === "AbortError") throw error;
+              return read(); // ลองซ้ำหนึ่งครั้ง
+            })
+            .then(lines => {
+              if (mode === "ocr" || lines.length) {
+                record.ocr = true;
+                record.lines = lines;
+                ocrCount++;
+              }
+            })
+            .catch(error => pageFailed(record, error))
+            .then(() => {
+              pagesDone++;
+              if (request === fileRequest) {
+                setProgress(pagesDone / total, title,
+                  `เสร็จแล้ว ${pagesDone} จาก ${total} หน้า${hint}`);
+              }
+            })
+            .finally(() => page.cleanup());
+          job.catch(() => {}); // ข้อผิดพลาดจะถูกจัดการตอน await ด้านล่าง
+          inflight.push(job);
+
+          if (inflight.length >= engine.concurrency) await inflight.shift();
         }
 
         await Promise.all(inflight);
@@ -3900,72 +4436,106 @@ self.onmessage = async (event) => {
         if (engine) engine.close();
       }
 
-      // ตัดหัว/ท้ายกระดาษ (เมื่อเปิดตัวเลือก) แล้วสร้างเนื้อหา
-      const kept = records.filter(record => !record.skip);
-      const isHeaderFooter = stripHF ? buildHeaderFooterFilter(kept) : null;
-      const html = [];
-      let textFound = false;
+      const front = skipFront ? frontLimit : 0;
+      const { html, textFound, tocPages } = pdfRecordsToHtml(records, total, stripHF, front);
+      if (!textFound && lastError) throw lastError;
+      skipped += tocPages;
 
-      for (const record of kept) {
-        let blocks;
-
-        if (record.ocr) {
-          const text = isHeaderFooter
-            ? stripOcrHeaderFooter(record.ocr, isHeaderFooter)
-            : record.ocr.text;
-          blocks = ocrTextToBlocks(text, record.ocr.clean);
-        } else {
-          let lines = record.lines;
-          if (isHeaderFooter) {
-            lines = lines.filter(l =>
-              !isHeaderFooter(bandOf(l.relTop), l.text) || !bandOf(l.relTop));
-          }
-          blocks = linesToBlocks(lines);
-        }
-
-        if (blocks.length) textFound = true;
-
-        html.push(
-          `<p class="source-marker">— PDF ${record.number} / ${total}` +
-          `${record.ocr ? " · OCR" : ""} —</p>`
-        );
-        html.push(...blocks.map(blockToHtml));
-      }
-
-      if (!textFound) {
-        html.push(
-          "<p>ไม่พบข้อความใน PDF นี้ ลองเลือกโหมด «OCR ทุกหน้า» " +
-          "แล้วกด «ประมวลผล PDF ใหม่»</p>"
-        );
-      }
-
+      const failed = records.filter(record => record.failed).length;
       return {
-        html: html.join("\n"),
+        html,
         note: (ocrCount
           ? `ใช้ OCR (${engine.name}) ${ocrCount} จาก ${total} หน้า`
           : `PDF ${total} หน้า`) +
           (engine && engine.note ? ` · ${engine.note}` : "") +
+          (engineFailed ? " · เปิดเครื่อง OCR ไม่ได้" : "") +
+          (failed ? ` · อ่านไม่ครบ ${failed} หน้า (กด «ประมวลผล PDF ใหม่» เพื่อลองอีกครั้ง)` : "") +
           (stripHF ? " · ตัดหัว/ท้ายกระดาษ" : "") +
           (skipped ? ` · ข้ามสารบัญ/หน้ารูป ${skipped} หน้า` : "")
       };
     }
 
+    // ตัดหัว/ท้ายกระดาษและสารบัญ (เมื่อเปิดตัวเลือก) แล้วรวมบรรทัดเป็นย่อหน้า
+    // frontLimit = ดูสารบัญเฉพาะหน้าที่ 1 ถึงหน้านี้ (0 = ไม่ตัด)
+    function pdfRecordsToHtml(records, total, stripHF, frontLimit = 0) {
+      const fromText = records.filter(record => !record.ocr);
+      const lostSaraAm = losesSaraAm(fromText.flatMap(record => record.lines));
+      for (const record of fromText) {
+        record.lines = mergeDropCaps(record.lines
+          .map(l => ({ ...l, text: cleanPdfText(l.text, lostSaraAm) }))
+          .filter(l => l.text));
+      }
+
+      const isHeaderFooter = stripHF ? buildHeaderFooterFilter(records) : () => false;
+      for (const record of records) {
+        record.lines = record.lines.filter(l => {
+          const band = bandOf(l.relTop);
+          return !band || !isHeaderFooter(band, l.text);
+        });
+      }
+
+      const tocPages = stripPdfToc(records.filter(record => record.number <= frontLimit));
+      records = records.filter(record => !record.skip);
+
+      const textLayout = measureLayout(fromText.map(record => record.lines));
+      const ocrLayout = measureLayout(records.filter(record => record.ocr).map(record => record.lines));
+      const parts = [];
+      let open = null;   // ย่อหน้าท้ายหน้าก่อน ซึ่งอาจต่อมาที่หน้านี้
+      let textFound = false;
+
+      for (const record of records) {
+        const layout = record.ocr ? ocrLayout : textLayout;
+        const blocks = linesToBlocks(record.lines, layout);
+
+        if (blocks.length) {
+          textFound = true;
+          if (joinSplit(open, blocks[0])) blocks.shift();
+          // เชิงอรรถท้ายหน้าตัวเล็กกว่าเนื้อหา จึงไม่ใช่ย่อหน้าที่ค้างอยู่
+          open = blocks.filter(b => b.last.size > layout.size * (record.ocr ? 0.7 : 0.88)).pop() ||
+            (blocks.length ? null : open);
+        }
+
+        parts.push({
+          html: `<p class="source-marker">— PDF ${record.number} / ${total}` +
+            `${record.ocr ? " · OCR" : record.failed ? " · อ่านไม่ครบ" : ""} —</p>`
+        }, ...blocks);
+      }
+
+      if (!textFound) {
+        parts.push({
+          html: "<p>ไม่พบข้อความใน PDF นี้ ลองเลือกโหมด «OCR ทุกหน้า» แล้วกด «ประมวลผล PDF ใหม่»</p>"
+        });
+      }
+      return { html: parts.map(part => part.html || blockToHtml(part)).join("\n"), textFound, tocPages };
+    }
+
     /* ================= การแบ่งหน้า ================= */
 
-    // รอรูปภาพและฟอนต์โหลดเสร็จ (มีเวลาจำกัดกันค้าง)
-    function waitAssets(container) {
-      const images = Array.from(container.querySelectorAll("img"));
-      const loads = Promise.all(images.map(img =>
-        img.complete ? Promise.resolve() : new Promise(resolve => {
+    // โหลดฟอนต์ของเนื้อหาให้ครบทุกตัวอักษรที่เอกสารใช้
+    function loadDocFonts(text) {
+      if (!document.fonts?.load) return Promise.resolve();
+      const family = getComputedStyle(document.documentElement).getPropertyValue("--font-doc");
+      const letters = [...new Set(text)].join("");
+      return Promise.all([400, 700].map(weight =>
+        document.fonts.load(`${weight} 16px ${family}`, letters))).catch(() => {});
+    }
+
+    // รอรูปภาพและฟอนต์ก่อนวัดความสูงของหน้า (มีเวลาจำกัดกันค้าง)
+    async function waitAssets(container) {
+      const source = sourceHtml;
+      const images = [...container.querySelectorAll("img")].filter(img => !img.complete);
+      const assets = Promise.all([
+        loadDocFonts(container.textContent),
+        ...images.map(img => new Promise(resolve => {
           img.addEventListener("load", resolve, { once: true });
           img.addEventListener("error", resolve, { once: true });
-        })
-      ));
-      const fonts = ("fonts" in document)
-        ? Promise.race([document.fonts.ready, sleep(2000)])
-        : Promise.resolve();
+        }))
+      ]).then(() => true);
 
-      return Promise.race([Promise.all([loads, fonts]), sleep(5000)]);
+      if (await Promise.race([assets, sleep(4000)]) || lateAssets) return;
+      // เน็ตช้า: แสดงด้วยฟอนต์สำรองไปก่อน แล้วแบ่งหน้าใหม่ครั้งเดียวเมื่อโหลดครบ
+      lateAssets = true;
+      assets.then(() => { if (source === sourceHtml) scheduleRepaginate(true); });
     }
 
     // สร้างรายการบล็อกของเอกสาร (รอ asset ก่อน เพื่อให้วัดขนาดแม่นยำ)
@@ -4004,29 +4574,45 @@ self.onmessage = async (event) => {
     }
 
     /* ----- ตำแหน่งการอ่าน -----
-       ใช้ "บล็อกแรกของหน้า" แทนเลขหน้า เพราะเลขหน้าเปลี่ยนเมื่อแบ่งหน้าใหม่
-       เก็บข้อความย่อของบล็อกไว้ด้วย เผื่อจำนวนบล็อกเปลี่ยน (เช่น ประมวลผลใหม่
-       ด้วยตัวเลือกต่างกัน) จะได้หาบล็อกเดิมเจอ */
-    function currentAnchor() {
-      if (readingView && !$("readerArticle").hidden) {
-        const items = $("readerBody").children;
-        // หาบล็อกแรกที่ยังเห็นอยู่ โดยไม่วัดทุกย่อหน้าของหนังสือ
-        const toolbarBottom = $("readerTools").getBoundingClientRect().bottom;
-        let lo = 0, hi = items.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (items[mid].getBoundingClientRect().bottom <= Math.max(0, toolbarBottom)) lo = mid + 1;
-          else hi = mid;
-        }
-        const item = items[Math.min(lo, items.length - 1)];
-        const block = item?._i;
-        if (typeof block === "number") {
-          return { block, offset: item._offset || 0, snippet: docSnippets[block] || "" };
-        }
+       ใช้บล็อกที่กำลังอ่านแทนเลขหน้า เพราะเลขหน้าเปลี่ยนเมื่อแบ่งหน้าใหม่
+       block = ลำดับบล็อก, offset = ตำแหน่งในข้อความของบล็อกที่ยาวจนถูกแบ่งหลายหน้า
+       snippet = ข้อความต้นบล็อก เผื่อจำนวนบล็อกเปลี่ยน (เช่น ประมวลผลใหม่ด้วย
+       ตัวเลือกต่างกัน) จะได้หาบล็อกเดิมเจอ */
+    function anchorOf(el) {
+      return { block: el._i, offset: el._offset || 0, snippet: docSnippets[el._i] || "" };
+    }
+
+    // เนื้อหาที่แสดงอยู่ตอนนี้: หน้าปัจจุบัน หรือบทความในมุมมองต่อเนื่อง
+    function shownFlow() {
+      if (!readingView) return pageElements[currentPage]?.querySelector(".flow");
+      return $("readerArticle").hidden ? null : $("readerBody");
+    }
+
+    // ขอบล่างของแถบเครื่องมือที่ลอยบังเนื้อหา
+    function toolbarBottom() {
+      return Math.max(0, $("readerTools").getBoundingClientRect().bottom);
+    }
+
+    // ย่อหน้าแรกที่ยังเห็นบนจอ
+    function firstVisible() {
+      const flow = shownFlow();
+      if (!flow || typeof flow.firstElementChild?._i !== "number") return null;
+
+      // ค้นแบบแบ่งครึ่ง ไม่ต้องวัดทุกย่อหน้าของหนังสือ
+      const edge = toolbarBottom();
+      let lo = 0, hi = flow.children.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (flow.children[mid].getBoundingClientRect().bottom <= edge) lo = mid + 1;
+        else hi = mid;
       }
-      if (!pageFirstBlock.length) return pendingRestore;
-      const block = pageFirstBlock[Math.min(currentPage, pageFirstBlock.length - 1)];
-      return { block, offset: pageElements[currentPage]?._offset || 0, snippet: docSnippets[block] || "" };
+      return flow.children[lo];
+    }
+
+    // ที่อ่านอยู่ตอนนี้: ย่อหน้าที่กำลังอ่านออกเสียง หรือย่อหน้าแรกที่เห็น
+    function currentAnchor() {
+      const el = highlighted?.parentElement === shownFlow() ? highlighted : firstVisible();
+      return el ? anchorOf(el) : pendingRestore;
     }
 
     function resolveAnchor(anchor) {
@@ -4046,21 +4632,57 @@ self.onmessage = async (event) => {
 
     // หน้าสุดท้ายที่บล็อกแรกไม่เกิน block = หน้าที่มีบล็อกนั้น
     function pageOfBlock(block, offset = 0) {
-      let page = 0;
-      for (let p = 0; p < pageFirstBlock.length; p++) {
-        if (pageFirstBlock[p] > block ||
-            (pageFirstBlock[p] === block && pageElements[p]._offset > offset)) break;
-        page = p;
-      }
-      return page;
+      const page = pageElements.findIndex(sheet =>
+        sheet._i > block || (sheet._i === block && sheet._offset > offset));
+      return page < 0 ? pageElements.length - 1 : Math.max(0, page - 1);
     }
 
-    /* ----- จำหน้าที่อ่านค้างของแต่ละไฟล์ (localStorage) ----- */
+    // หา element ของตำแหน่งนั้นในเนื้อหาที่แสดงอยู่
+    function shownElement(anchor) {
+      const block = resolveAnchor(anchor);
+      const blocks = [...(shownFlow()?.children || [])];
+      return blocks.findLast(el => el._i === block && (el._offset || 0) <= (anchor.offset || 0)) ||
+        blocks.find(el => el._i >= block);
+    }
+
+    // จำย่อหน้าที่เห็นอยู่กับตำแหน่งบนจอ แล้วเลื่อนกลับให้ตรงเดิมหลังข้อความขยับ
+    function notePlace() {
+      let el = firstVisible();
+      if (el && highlighted?.parentElement === el.parentElement) {
+        const box = highlighted.getBoundingClientRect();
+        if (box.bottom > toolbarBottom() && box.top < window.innerHeight) el = highlighted;
+      }
+      place = el ? { anchor: anchorOf(el), top: el.getBoundingClientRect().top } : null;
+    }
+
+    function restorePlace() {
+      const el = place && shownElement(place.anchor);
+      if (el) window.scrollBy({ top: el.getBoundingClientRect().top - place.top, behavior: "instant" });
+    }
+
+    // เลื่อนไปยังตำแหน่งนั้นในเนื้อหาที่แสดงอยู่ หรือต้นพื้นที่อ่านถ้าเป็นต้นหน้า
+    function revealAnchor(anchor) {
+      const target = anchor && shownElement(anchor);
+      if (!target?.previousElementSibling) {
+        // จอแคบมีช่องเลือกไฟล์อยู่ด้านบน จึงเลื่อนผ่านไปที่เอกสาร
+        window.scrollTo({ top: document.querySelector(".main").offsetTop, behavior: "instant" });
+        return;
+      }
+      for (let round = 0; round < 2; round++) {   // แถบเครื่องมือเริ่มลอยหลังรอบแรก จึงปรับอีกรอบ
+        window.scrollBy({
+          top: target.getBoundingClientRect().top - toolbarBottom() - 12,
+          behavior: "instant"
+        });
+      }
+    }
+
+    /* ----- จำตำแหน่งที่อ่านค้างของแต่ละไฟล์ (localStorage) ----- */
     const POS_KEY = "aun-sabai-pos-v1";
     const POS_MAX_FILES = 30;
 
+    // ไม่ใช้วันที่แก้ไข เพราะไฟล์ที่ดาวน์โหลดใหม่หรือเปิดจากมือถือวันที่เปลี่ยนทุกครั้ง
     function fileKey(file) {
-      return file ? `${file.name}|${file.size}|${file.lastModified}` : "";
+      return file ? `${file.name}|${file.size}` : "";
     }
 
     function loadPositions() {
@@ -4070,7 +4692,13 @@ self.onmessage = async (event) => {
 
     function savedAnchorFor(file) {
       if (!$("rememberPos").checked || !file) return null;
-      const entry = loadPositions()[fileKey(file)];
+      const all = loadPositions();
+      const key = fileKey(file);
+      // รุ่นก่อนต่อท้ายชื่อด้วย "|วันที่แก้ไข"
+      const [entry] = Object.keys(all)
+        .filter(k => k === key || k.startsWith(key + "|"))
+        .map(k => all[k])
+        .sort((a, b) => (b.t || 0) - (a.t || 0));
       return entry && typeof entry.block === "number" ? entry : null;
     }
 
@@ -4108,207 +4736,364 @@ self.onmessage = async (event) => {
       return (size || 17) * (lh || 1.75) * (lines || 50);
     }
 
-    // จุดตัดที่ไม่แยกสระหรือวรรณยุกต์ ใช้ตำแหน่งในย่อหน้าต้นฉบับสำหรับเปิดอ่านต่อ
-    function paragraphBreaks(text) {
-      const ends = [];
-      if (typeof Intl.Segmenter === "function") {
-        const words = new Intl.Segmenter($("sourceLanguage").value, { granularity: "word" });
-        const glyphs = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-        for (const word of words.segment(text)) {
-          if (word.segment.length > 120) {
-            for (const part of glyphs.segment(word.segment)) {
-              ends.push(word.index + part.index + part.segment.length);
-            }
-          } else ends.push(word.index + word.segment.length);
-        }
-      } else {
-        for (const match of text.matchAll(/.\p{M}*/gsu)) ends.push(match.index + match[0].length);
-      }
-      return ends;
+    /* ----- แบ่งบล็อกที่สูงเกินหนึ่งหน้า -----
+       Edge แปลและเสียงอ่านทำงานทีละบล็อก จึงตัดที่จบข้อ จบประโยค หรือวรรคก่อน
+       จุดตัด = { node, index } ใน DOM, at = ตำแหน่งในข้อความ, y() = ความสูงที่ตัด */
+    const SENTENCE_BREAK = /[.!?…]["'”’)\]]*\s+|[。！？…][」』”’）]*/g;
+    const PHRASE_BREAK = /[,;:—]["'”’)\]]*\s+|[、，；：]|[\u0E01-\u0E45\u0E47-\u0E4E”’")]\s+(?=[\u0E01-\u0E2E\u0E40-\u0E44“"‘(])/g;
+    // จุดของคำย่อไม่ใช่จบประโยค: Mr. · J. K. · พ.ศ. · ดร. · น.
+    const ABBREVIATION =
+      /(?:^|[\s("“'‘])(?:Mrs?|Ms|Drs?|St|Prof|Sr|Jr|vs|No|Vol|Ch|[A-Z]|(?:[\u0E01-\u0E2E\u0E40-\u0E44]{1,3}\.)*[\u0E01-\u0E4E]{1,3})\.\s*$/;
+
+    // จุดตัดตามโครงสร้าง: ก่อนข้อของรายการ แถวของตาราง ย่อหน้าย่อย รูปใหญ่ และหลัง <br>
+    function structureStops(block) {
+      const stops = [];
+      let at = 0;
+      const visit = parent => {
+        let merged = 0;   // แถวที่ rowspan คลุมถึง ห้ามตัดคั่น
+        [...parent.childNodes].forEach((child, index) => {
+          if (child.nodeType === Node.TEXT_NODE) at += child.length;
+          if (child.nodeType !== Node.ELEMENT_NODE) return;
+
+          const isRow = child.tagName === "TR";
+          if (child.tagName === "BR") {
+            stops.push({ node: parent, index: index + 1, at, weak: true,
+              y: () => child.getBoundingClientRect().bottom });
+          } else if (index && index >= merged &&
+              (child.matches("li,tr,p,h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,pre,div") ||
+               (child.tagName === "IMG" && child.offsetHeight > 200))) {
+            stops.push({ node: parent, index, at, y: () => child.getBoundingClientRect().top });
+          }
+
+          if (isRow) merged = Math.max(merged, ...[...child.cells].map(cell => index + cell.rowSpan));
+          if (isRow && child.cells.length > 1) at += child.textContent.length;   // ไม่ตัดกลางแถว
+          else visit(child);
+        });
+      };
+      visit(block);
+      return stops;
     }
 
-    async function paginate(fromPage = 0, anchor = null) {
-      if (!sourceHtml) return 0;
-
-      const token = ++paginateToken;
-      pendingRestore = anchor;
-      docBlocksDirty = true;
-
-      // กำลังอ่านออกเสียงอยู่: element เดิมจะถูกแทนที่ทั้งหมด
-      // จึงจำบล็อกที่กำลังอ่าน แล้วหยุดไว้ก่อน เพื่ออ่านต่อจากจุดเดิมหลังแบ่งหน้าใหม่
-      // (เก็บไว้ในตัวแปรระดับโมดูล เผื่อ paginate รอบนี้ถูกรอบใหม่แทรก)
-      paginateNote = "";
-      if (!$("stopBtn").disabled) {
-        let block;
-        if (highlighted && typeof highlighted._i === "number") {
-          block = highlighted._i;
-        } else {
-          const page = navReadTimer ? currentPage : (pendingPage >= 0 ? pendingPage : speechPage);
-          block = pageFirstBlock[page] ?? 0;
+    // ตำแหน่งใน DOM ของตัวอักษรที่ at และกรอบบนจอของตัวอักษรก่อนหน้า
+    function textPoints(block) {
+      const text = block.textContent;
+      const nodes = [];
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      for (let at = 0; walker.nextNode(); at += walker.currentNode.length) {
+        if (walker.currentNode.length) nodes.push({ node: walker.currentNode, at });
+      }
+      const find = at => {
+        let lo = 0, hi = nodes.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (nodes[mid].at <= at) lo = mid;
+          else hi = mid - 1;
         }
-        paginateResume = {
-          block,
-          offset: highlighted?._offset ?? pageElements[currentPage]?._offset ?? 0,
-          paused: delayPaused || (speechSupported && speechSynthesis.paused)
-        };
-        stopReading();
+        return nodes[lo];
+      };
+      const range = document.createRange();
+
+      return {
+        rectBefore(at) {
+          // ช่องว่างท้ายบรรทัดไม่มีกรอบของตัวเอง ใช้ตัวอักษรก่อนหน้าแทน
+          let last = at - 1;
+          while (last > 0 && /[ \t\r\n\f]/.test(text[last])) last--;
+          for (let k = last; k >= 0 && k > last - 50; k--) {
+            const { node, at: start } = find(k);
+            range.setStart(node, k - start);
+            range.setEnd(node, k - start + 1);
+            const rect = range.getClientRects()[0];
+            if (rect?.height) return rect;
+          }
+          return block.getClientRects()[0];
+        },
+        cutAt(at) {
+          let { node, at: start } = find(at);
+          let index = at - start;
+          if (!index) {   // ต้น <b>/<a>: ตัดก่อนแท็ก ไม่ให้เหลือแท็กเปล่า
+            while (!node.previousSibling && node.parentNode !== block) node = node.parentNode;
+            index = [...node.parentNode.childNodes].indexOf(node);
+            node = node.parentNode;
+          }
+          return { node, index, at, y: () => this.rectBefore(at)?.top ?? 0 };
+        }
+      };
+    }
+
+    // จบประโยคหรือจบวรรคสุดท้ายก่อนถึง fit คืน 0 ถ้าไม่มี
+    // share = มองย้อนไปได้ไกลแค่ไหน เทียบกับระยะ from ถึง fit
+    function phraseBreak(text, from, fit, sentenceShare, phraseShare) {
+      for (const [pattern, share] of [[SENTENCE_BREAK, sentenceShare], [PHRASE_BREAK, phraseShare]]) {
+        const start = Math.max(from, fit - Math.round((fit - from) * share));
+        const end = [...text.slice(start, fit).matchAll(pattern)]
+          .map(match => start + match.index + match[0].length)
+          .findLast(at => !ABBREVIATION.test(text.slice(Math.max(0, at - 20), at)));
+        if (end) return end;
+      }
+      return 0;
+    }
+
+    // ระหว่างคำ หรืออย่างน้อยไม่แยกสระและวรรณยุกต์ออกจากพยัญชนะ
+    function wordBreak(text, from, fit) {
+      const start = Math.max(from, fit - 200);
+      for (const granularity of typeof Intl.Segmenter === "function" ? ["word", "grapheme"] : []) {
+        const segmenter = new Intl.Segmenter($("sourceLanguage").value, { granularity });
+        const starts = [...segmenter.segment(text.slice(start, fit + 50))].map(s => start + s.index);
+        const best = starts.findLast(at => at > from && at <= fit &&
+          !/^\s*[ๆฯ\p{Pe}\p{Pf}\p{Po}]/u.test(text.slice(at, at + 3)));
+        if (best > fit - 100) return best;
+      }
+      return fit;
+    }
+
+    /* room = ความสูงที่เหลือในหน้าปัจจุบัน limit = ความสูงของหน้าเต็ม
+       วัดจากบล็อกที่จัดวางจริงครั้งเดียว คืนส่วนต่าง ๆ ตามลำดับ */
+    function splitBlock(block, room, limit) {
+      const text = block.textContent;
+      const points = textPoints(block);
+      const stops = structureStops(block);
+      const { top, bottom } = block.getBoundingClientRect();
+      const cuts = [{ node: block, index: 0, at: 0 }];
+      let from = 0, nextStop = 0, pageEnd = top + room;
+
+      while (bottom > pageEnd) {
+        let stop = nextStop - 1;
+        while (stop + 1 < stops.length && stops[stop + 1].y() <= pageEnd) stop++;
+        let cut = stop >= nextStop ? stops[stop] : null;
+
+        // ตัวอักษรสุดท้ายที่ยังอยู่ในหน้านี้
+        const fits = at => (points.rectBefore(at)?.bottom ?? 0) <= pageEnd;
+        let fit = from, step = 512;
+        while (fit + step < text.length && fits(fit + step)) { fit += step; step *= 2; }
+        for (let hi = Math.min(text.length, fit + step); fit < hi;) {
+          const mid = (fit + hi + 1) >> 1;
+          if (fits(mid)) fit = mid;
+          else hi = mid - 1;
+        }
+        // จบข้อ/ขึ้นบรรทัดใหม่ที่อยู่ไกลจากท้ายหน้าเกินไป: ตัดในข้อความแทน (ยกเว้นกลางแถวของตาราง)
+        if (fit > from && (!cut || fit - cut.at > (fit - from) * (cut.weak ? 0.3 : 0.5))) {
+          const at = phraseBreak(text, from, fit, 0.3, 0.25) || wordBreak(text, from, fit);
+          const inText = stops.slice(nextStop).find(s => s.at === at) || points.cutAt(at);
+          const { parentElement } = inText.node;
+          if (!(parentElement.closest("tr")?.cells.length > 1)) cut = inText;
+        }
+        // แถวหรือรูปเดียวสูงเกินหน้า: ให้อยู่ครบในหน้าเดียว
+        if (!cut) {
+          pageEnd += limit / 2;
+          continue;
+        }
+
+        cuts.push(cut);
+        from = cut.at;
+        const used = stops.indexOf(cut);
+        nextStop = used >= 0 ? used + 1 : stops.findIndex((s, i) => i >= nextStop && s.at > from);
+        if (nextStop < 0) nextStop = stops.length;
+        pageEnd = cut.y() + limit;
       }
 
-      savePosition();
-      pagesHost.replaceChildren();
-      pageElements = [];
-      pageFirstBlock = [];
-      updateNav();
+      if (cuts.length === 1) return [block];
+      cuts.push({ node: block, index: block.childNodes.length });
+      return cuts.slice(1).map((cut, i) => sliceBlock(block, cuts[i], cut));
+    }
 
-      await ensureDocBlocks();
-      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
+    // คัดลอกเนื้อหาระหว่างจุดตัดสองจุด โดยคงรูปแบบ (ตัวหนา ลิงก์ เลขข้อ) ไว้ครบ
+    function sliceBlock(block, from, to) {
+      const range = document.createRange();
+      range.setStart(from.node, from.index);
+      range.setEnd(to.node, to.index);
 
+      let content = range.cloneContents();
+      for (let el = range.commonAncestorContainer; el !== block; el = el.parentNode) {
+        if (el.nodeType !== Node.ELEMENT_NODE) continue;
+        const shell = el.cloneNode(false);
+        shell.append(content);
+        content = shell;
+      }
+      const part = block.cloneNode(false);
+      part.append(content);
+      part._i = block._i;
+      part._offset = from.at;
+      if (from.node === block && !from.index) return part;
+
+      // ส่วนที่ต่อจากหน้าก่อน: เลขข้อเดินต่อ และไม่แสดงเลขซ้ำที่ข้อซึ่งถูกตัดกลาง
+      const path = [from.node];
+      while (path[0] !== block) path.unshift(path[0].parentNode);
+      let copy = part;
+      path.forEach((el, depth) => {
+        if (el.nodeType !== Node.ELEMENT_NODE) return;
+        copy.removeAttribute("id");
+        if (el.tagName === "LI") copy.classList.add("continued");
+        if (el.tagName === "OL") {
+          const children = [...el.childNodes];
+          const before = path[depth + 1] ? children.indexOf(path[depth + 1]) : from.index;
+          copy.start = el.start + children.slice(0, before).filter(node => node.tagName === "LI").length;
+        }
+        copy = copy.firstChild;
+      });
+      return part;
+    }
+
+    // ส่วนของบล็อกตั้งแต่ตำแหน่ง offset ในข้อความเป็นต้นไป
+    function sliceFrom(block, offset) {
+      const cut = structureStops(block).find(stop => stop.at === offset) || textPoints(block).cutAt(offset);
+      return sliceBlock(block, cut, { node: block, index: block.childNodes.length });
+    }
+
+    // พักให้เบราว์เซอร์วาดจอและรับคำสั่ง (แท็บที่ซ่อนอยู่หน่วง setTimeout เป็นวินาที จึงไม่ใช้)
+    function yieldToUi() {
+      return new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => { port1.close(); resolve(); };
+        port2.postMessage(null);
+      });
+    }
+
+    /* จัดบล็อกลงหน้าโดยวัดความสูงจริง คืนรายการบล็อกของแต่ละหน้า
+       หน้าเดิมยังแสดงและใช้งานได้ระหว่างนี้ คืน null เมื่อมีการแบ่งหน้ารอบใหม่มาแทน */
+    async function layoutPages(token) {
       // คอนเทนเนอร์วัดขนาด (ซ่อนนอกจอ กว้างเท่าหน้าจริง)
+      // contain: วัดได้โดยเบราว์เซอร์ไม่ต้องจัดวางหน้าเดิมทั้งหมดใหม่ทุกครั้ง
       const measure = document.createElement("div");
       measure.className = "sheet";
       measure.setAttribute("aria-hidden", "true");
+      measure.setAttribute("translate", "no");   // ให้ Edge เริ่มแปลเมื่ออยู่ในหน้าจริงแล้ว
       Object.assign(measure.style, {
         position: "absolute",
         left: "-10000px",
         top: "0",
+        height: "0",
+        contain: "strict",
         visibility: "hidden",
         pointerEvents: "none"
       });
-      const mFlow = document.createElement("div");
-      mFlow.className = "flow";
-      mFlow.lang = $("sourceLanguage").value;
-      measure.append(mFlow);
+      const flow = document.createElement("div");
+      flow.className = "flow";
+      flow.lang = $("sourceLanguage").value;
+      measure.append(flow);
       pagesHost.append(measure);
 
-      const targetH = pageTargetHeight() + 2;
+      const limit = pageTargetHeight() + 2;
       const pages = [];
-
-      const packCurrent = () => {
-        if (mFlow.children.length) pages.push([...mFlow.children]);
+      const newPage = (...blocks) => {
+        blocks.forEach(el => el.remove());
+        if (flow.children.length) pages.push([...flow.children]);
+        flow.replaceChildren(...blocks);
       };
 
-      for (let i = 0; i < docBlocks.length; i++) {
-        const block = docBlocks[i];
-        block._i = i;
-        mFlow.append(block);
+      try {
+        let pausedAt = performance.now();
+        for (let i = 0; i < docBlocks.length; i++) {
+          const block = docBlocks[i];
+          block._i = i;
+          flow.append(block);
 
-        if (mFlow.scrollHeight > targetH && mFlow.children.length > 1) {
-          // หน้าเต็มแล้ว — หัวข้อท้ายหน้ายกไปรวมกับบล็อกถัดไป (กัน orphan)
-          const carry = [block];
-          block.remove();
+          if (flow.scrollHeight > limit) {
+            const tall = block.getBoundingClientRect().height > limit;
+            const room = () =>
+              limit - (block.getBoundingClientRect().top - flow.getBoundingClientRect().top);
 
-          while (mFlow.lastElementChild &&
-                 mFlow.lastElementChild.matches("h1,h2,h3,h4,h5,h6,.source-marker")) {
-            carry.unshift(mFlow.lastElementChild);
-            mFlow.lastElementChild.remove();
+            // แบ่งตรงนี้เมื่อบล็อกสูงเกินหนึ่งหน้า หรือยกไปทั้งบล็อกแล้วหน้านี้จะว่างเกินไป
+            let parts = room() > limit * 0.35 && (tall || block.matches("p,ul,ol"))
+              ? splitBlock(block, room(), limit) : [block];
+
+            if (parts.length === 1) {
+              // ขึ้นหน้าใหม่ โดยหัวข้อท้ายหน้ายกไปอยู่กับบล็อกนี้ (ถ้าไม่ใช่รายการหัวข้อยาว ๆ)
+              const carry = [];
+              for (let el = block.previousElementSibling;
+                   el?.matches("h1,h2,h3,h4,h5,h6,.source-marker"); el = el.previousElementSibling) {
+                carry.unshift(el);
+              }
+              if (carry.length > 4) carry.length = 0;
+              if (flow.children.length > carry.length + 1) newPage(...carry, block);
+              if (tall) parts = splitBlock(block, room(), limit);
+            }
+            block.replaceWith(parts[0]);
+            parts.slice(1).forEach(part => newPage(part));
           }
 
-          packCurrent();
-          mFlow.replaceChildren(...carry);
-        }
-
-        // แบ่งเฉพาะย่อหน้าข้อความล้วนที่สูงเกินหนึ่งหน้า เก็บลิงก์ รูป และตารางไว้ทั้งบล็อก
-        if (block.tagName !== "P" || block.childElementCount || mFlow.scrollHeight <= targetH) continue;
-        const text = block.textContent;
-        const ends = paragraphBreaks(text);
-        let start = 0, offset = 0;
-        block.remove();
-        while (start < ends.length) {
-          const part = block.cloneNode(false);
-          part._i = i;
-          part._offset = offset;
-          if (offset) part.removeAttribute("id");
-          mFlow.append(part);
-
-          // หาแนวตัดจากความสูงที่วัดจริงในความกว้างเดียวกับหน้าที่จะแสดง
-          let lo = start, hi = Math.min(ends.length, start + 8192);
-          while (lo < hi) {
-            const mid = Math.ceil((lo + hi) / 2);
-            part.textContent = text.slice(offset, ends[mid - 1]);
-            if (mFlow.scrollHeight <= targetH) lo = mid;
-            else hi = mid - 1;
-          }
-          if (lo === start && mFlow.children.length > 1) {
-            part.remove();
-            packCurrent();
-            mFlow.replaceChildren();
-            continue;
-          }
-          start = Math.max(start + 1, lo);
-          part.textContent = text.slice(offset, ends[start - 1]);
-          offset = ends[start - 1];
-          if (start < ends.length) {
-            packCurrent();
-            mFlow.replaceChildren();
+          if (performance.now() - pausedAt > 50) {
+            await yieldToUi();
+            if (token !== paginateToken || docBlocksDirty) return null;
+            pausedAt = performance.now();
           }
         }
+        newPage();
+      } finally {
+        measure.remove();
       }
-      packCurrent();
-      measure.remove();
 
       if (!pages.length) {
         const message = document.createElement("p");
         message.textContent = "ไม่พบเนื้อหาที่แสดงผลได้";
         pages.push([message]);
       }
+      return pages;
+    }
+
+    function buildSheet(blocks, index, total) {
+      const sheet = document.createElement("section");
+      sheet.className = "sheet";
+      sheet.setAttribute("role", "region");
+      sheet.setAttribute("aria-label", `หน้า ${index + 1} จาก ${total}`);
+
+      const flow = document.createElement("div");
+      flow.className = "flow";
+      flow.append(...blocks);
+
+      const footer = document.createElement("div");
+      footer.className = "sheet-footer";
+      footer.setAttribute("aria-hidden", "true");
+      footer.setAttribute("translate", "no");
+      footer.textContent = `— หน้า ${index + 1} / ${total} —`;
+
+      sheet.append(flow, footer);
+      blocks.forEach(el => { el._source = el.textContent; });   // ไว้ดูว่าถูกแปลแล้วหรือยัง
+      sheet._i = blocks[0]._i ?? 0;           // บล็อกแรกของหน้า
+      sheet._offset = blocks[0]._offset || 0;
+      return sheet;
+    }
+
+    /* แบ่งหน้าทั้งเอกสารใหม่ แล้วแทนที่หน้าเดิมทั้งชุดในครั้งเดียว
+       restore = ตำแหน่งที่จะเปิด ถ้าไม่ระบุจะอยู่ที่เดิมที่กำลังอ่าน คืนจำนวนหน้า */
+    async function paginate(restore = null) {
+      if (!sourceHtml) return 0;
+
+      const token = ++paginateToken;
+      if (restore) pendingRestore = restore;
+      paginationDirty = true;
+      docBlocksDirty = true;
+
+      await ensureDocBlocks();
+      if (token !== paginateToken || !sourceHtml || docBlocksDirty) return 0;
+      const pages = await layoutPages(token);
+      if (!pages) return 0;
+
+      // จำจุดที่กำลังอ่าน (และเสียงที่กำลังอ่าน) จากหน้าเดิม ก่อน element ทั้งหมดถูกแทนที่
+      const reading = speechAnchor();
+      const paused = isPaused();
+      const opening = pendingRestore;
+      if (!opening) notePlace();
+      const anchor = opening || place?.anchor;
+      if (reading) stopReading();
 
       const total = pages.length;
-
-      pages.forEach((pageBlocks, index) => {
-        const sheet = document.createElement("section");
-        sheet.className = "sheet";
-        sheet.setAttribute("role", "region");
-        sheet.setAttribute("aria-label", `หน้า ${index + 1} จาก ${total}`);
-
-        const flow = document.createElement("div");
-        flow.className = "flow";
-        pageBlocks.forEach(b => flow.append(b));
-
-        const footer = document.createElement("div");
-        footer.className = "sheet-footer";
-        footer.setAttribute("aria-hidden", "true");
-        footer.setAttribute("translate", "no");
-        footer.textContent = `— หน้า ${index + 1} / ${total} —`;
-
-        sheet.append(flow, footer);
-        sheet._orig = flow.textContent;
-        const firstBlock = pageBlocks[0];
-        sheet._offset = firstBlock._offset || 0;
-        pageFirstBlock.push(
-          typeof firstBlock._i === "number" ? firstBlock._i : 0);
-        pagesHost.append(sheet);
-        pageElements.push(sheet);
-      });
-
+      pageElements = pages.map((blocks, index) => buildSheet(blocks, index, total));
+      pagesHost.replaceChildren(...pageElements);
       paginationDirty = false;
+      pendingRestore = null;
       lastLayoutWidth = pagesHost.clientWidth;
-      updateNav();
       updateLanguage();
 
-      // กลับไปตำแหน่งเดิม (บล็อกเดิม) แทนเลขหน้าเดิม
-      const anchorBlock = resolveAnchor(anchor);
-      if (anchorBlock >= 0) fromPage = pageOfBlock(anchorBlock, anchor.offset);
-      pendingRestore = null;
-
-      const resume = paginateResume;
-      paginateResume = null;
-      let resumePage = -1;
-      if (resume) {
-        resumePage = pageOfBlock(resume.block, resume.offset);
-        fromPage = resumePage;
-      }
-
-      showPage(Math.max(0, Math.min(fromPage, total - 1)), false);
+      showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : 0, false);
+      pagesHost.classList.add("steady");
+      if (opening || !anchor) revealAnchor(anchor);
+      else restorePlace();
       if (!$("findBar").hidden) searchDocument(true);
 
-      if (resume) {
-        if (resume.paused) {
-          // ผู้ใช้พักไว้อยู่: ไม่เริ่มเสียงเอง ให้กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ
-          paginateNote = " · หยุดเสียงที่พักไว้ กด «▶ อ่านจากหน้านี้» เพื่ออ่านต่อ";
-        } else {
-          paginateNote = " · อ่านออกเสียงต่อจากจุดเดิม";
-          playFrom(resumePage, resume.block);
-        }
+      paginateNote = "";
+      if (reading) {
+        paginateNote = paused ? " · พักเสียงไว้ที่จุดเดิม" : " · อ่านออกเสียงต่อจากจุดเดิม";
+        playFrom(pageOfBlock(reading.block, reading.offset), reading, paused);
       }
 
       return total;
@@ -4320,6 +5105,7 @@ self.onmessage = async (event) => {
       index = Math.max(0, Math.min(index, pageElements.length - 1));
       currentPage = index;
 
+      pagesHost.classList.remove("steady");
       pageElements.forEach((sheet, i) => {
         sheet.hidden = i !== index;
       });
@@ -4327,9 +5113,7 @@ self.onmessage = async (event) => {
       updateNav();
       savePositionSoon();
 
-      if (scroll) {
-        pageElements[index].scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      if (scroll) pageElements[index].scrollIntoView({ block: "start" });
     }
 
     /* เปลี่ยนหน้าโดยผู้ใช้ (ปุ่ม/ลูกศร/ช่องเลขหน้า/ลิงก์ภายใน)
@@ -4343,20 +5127,21 @@ self.onmessage = async (event) => {
         return;
       }
 
-      const reading = !$("stopBtn").disabled || !!navReadTimer;
-      const paused = delayPaused || (speechSupported && speechSynthesis.paused);
+      const reading = !$("stopBtn").disabled;
+      const paused = isPaused();
 
       if (reading) {
         stopReading(); // ล้าง navReadTimer เดิมด้วย
         if (paused) {
           setStatus(`หยุดเสียงที่พักไว้ · หน้า ${index + 1} / ${pageElements.length}`);
         } else {
-          $("stopBtn").disabled = false;
+          speechPage = index;
+          $("pauseBtn").disabled = $("stopBtn").disabled = false;
           $("audioPanel").classList.add("playing");
           setStatus(`เตรียมอ่านหน้า ${index + 1}…`);
           navReadTimer = setTimeout(() => {
             navReadTimer = 0;
-            playFrom(currentPage);
+            playFrom(currentPage, null, held);
           }, 450);
         }
       }
@@ -4437,17 +5222,18 @@ self.onmessage = async (event) => {
       $("findPrev").disabled = $("findNext").disabled = !count;
     }
 
-    function showFindResult(index) {
+    // reveal = ไปยังหน้าและตำแหน่งของผลนั้นด้วย
+    function showFindResult(index, reveal = true) {
       if (!findResults.length || $("findBar").hidden) return;
       clearFindHighlight();
       findIndex = (index + findResults.length) % findResults.length;
       const hit = findResults[findIndex];
       if (!hit.block.isConnected) return;
-      if (!$("stopBtn").disabled) {
+      if (reveal && !$("stopBtn").disabled) {
         stopReading();
         setStatus("หยุดอ่านออกเสียงเพื่อไปยังผลการค้นหา");
       }
-      if (!readingView && currentPage !== hit.page) showPage(hit.page, false);
+      if (reveal && !readingView && currentPage !== hit.page) showPage(hit.page, false);
       updateFindCount();
 
       // สร้าง Range เฉพาะผลปัจจุบัน เพื่อไม่ให้แก้ DOM หรือรบกวนการแปลและเสียงอ่าน
@@ -4472,20 +5258,25 @@ self.onmessage = async (event) => {
         selection.removeAllRanges();
         selection.addRange(range);
       }
+      if (!reveal) return;
       requestAnimationFrame(() => {
-        if (findRange !== range || !hit.block.isConnected) return;
-        const box = range.getBoundingClientRect();
-        const toolbar = $("readerTools").getBoundingClientRect();
-        const audio = $("audioPanel").getBoundingClientRect();
-        const top = Math.min(toolbar.height + 24, innerHeight / 3);
-        const bottom = innerHeight - audio.height - 24;
-        if (box.top < top || box.bottom > bottom) {
-          window.scrollBy({ top: box.top - (top + bottom - box.height) / 2, behavior: "instant" });
-        }
+        if (findRange === range && hit.block.isConnected) scrollToText(range, 0.5, "instant");
       });
     }
 
-    function searchDocument(keepIndex = false) {
+    // เลื่อนจอให้เห็นข้อความระหว่างแถบเครื่องมือกับแถบเสียง ถ้าเห็นอยู่แล้วไม่ต้องเลื่อน
+    // place = ตำแหน่งที่จะวาง 0 คือบนสุด 0.5 คือกลางจอ
+    function scrollToText(range, place, behavior = "auto") {
+      const box = range.getBoundingClientRect();
+      const top = Math.min($("readerTools").offsetHeight + 24, innerHeight / 3);
+      const bottom = innerHeight - $("audioPanel").offsetHeight - 24;
+      if (box.top >= top && box.bottom <= bottom) return false;
+      window.scrollBy({ top: box.top - top - (bottom - top - box.height) * place, behavior });
+      return true;
+    }
+
+    // refresh = ค้นคำเดิมในหน้าที่แบ่งใหม่ โดยไม่ย้ายผู้ใช้ออกจากจุดที่อ่านอยู่
+    function searchDocument(refresh = false) {
       clearTimeout(findTimer);
       findTimer = 0;
       if ($("findBar").hidden) return;
@@ -4493,9 +5284,10 @@ self.onmessage = async (event) => {
       const previous = findIndex;
       findIndex = -1;
       findResults = [];
-      const query = $("findText").value.trim();
+      const query = normalizeThai($("findText").value.trim());
       if (query) {
-        const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+        const pattern = new RegExp(
+          query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "giu");
         const flows = readingView ? [$("readerBody")] : pageElements.map(p => p.querySelector(".flow"));
         flows.forEach((flow, page) => {
           for (const block of flow.children) {
@@ -4507,8 +5299,14 @@ self.onmessage = async (event) => {
         });
       }
       if (!findResults.length) { updateFindCount(); return; }
-      const current = findResults.findIndex(hit => hit.page >= (readingView ? 0 : currentPage));
-      showFindResult(keepIndex && previous >= 0 ? Math.min(previous, findResults.length - 1) : Math.max(0, current));
+      if (refresh && previous >= 0) {
+        showFindResult(Math.min(previous, findResults.length - 1), false);
+        return;
+      }
+      // เริ่มจากผลแรกถัดจากจุดที่อ่านอยู่
+      const from = readingView ? currentAnchor()?.block ?? 0 : currentPage;
+      const next = findResults.findIndex(hit => (readingView ? hit.block._i : hit.page) >= from);
+      showFindResult(Math.max(0, next));
     }
 
     function stepFind(direction) {
@@ -4540,29 +5338,20 @@ self.onmessage = async (event) => {
       await ensureDocBlocks();
       if (!readingView || !sourceHtml || source !== sourceHtml || docBlocksDirty) return;
 
-      let startIndex = 0, startOffset = 0;
+      let start = 0, offset = 0;
       if ($("readFromPage").checked) {
-        if (pageFirstBlock.length > 0) {
-          const anchor = pageFirstBlock[
-            Math.min(currentPage, pageFirstBlock.length - 1)];
-          if (typeof anchor === "number") startIndex = anchor;
-          startOffset = pageElements[currentPage]?._offset || 0;
-        } else if (pendingRestore) {
-          startIndex = Math.max(0, resolveAnchor(pendingRestore));
-          startOffset = pendingRestore.offset || 0;
-        }
+        const page = pageElements[currentPage];
+        start = page ? page._i : Math.max(0, resolveAnchor(pendingRestore));
+        offset = (page ? page._offset : pendingRestore?.offset) || 0;
       }
 
       const frag = document.createDocumentFragment();
-      for (let i = startIndex; i < docBlocks.length; i++) {
-        const copy = docBlocks[i].cloneNode(true);
-        copy._i = i;
-        if (i === startIndex && startOffset > 0 && !copy.childElementCount && startOffset < copy.textContent.length) {
-          copy.textContent = copy.textContent.slice(startOffset);
-          copy._offset = startOffset;
-        }
+      docBlocks.slice(start).forEach((block, i) => {
+        const middle = i === 0 && offset > 0 && offset < block.textContent.length;
+        const copy = middle ? sliceFrom(block, offset) : block.cloneNode(true);
+        copy._i = start + i;
         frag.append(copy);
-      }
+      });
 
       const body = $("readerBody");
       body.replaceChildren(frag);
@@ -4579,14 +5368,13 @@ self.onmessage = async (event) => {
       const request = fileRequest;
       savePosition();
       clearTimeout(renderTimer);
-      if (!readingView && !pageElements.length) paginateToken++;
+      paginateToken++;   // เลิกแบ่งหน้าที่ค้างอยู่ แล้วทำใหม่เมื่อกลับมา
       readingView = !readingView;
       document.body.classList.toggle("reading-view", readingView);
       $("readingViewBtn").textContent = readingView
         ? "↩ กลับมุมมองแบ่งหน้า"
         : "📖 Reading mode (Edge)";
       stopReading();
-      paginateResume = null;
 
       if (readingView) {
         await buildReadingArticle();
@@ -4598,23 +5386,16 @@ self.onmessage = async (event) => {
         $("readerArticle").hidden = true;
         $("readerBody").replaceChildren();
         if (paginationDirty || !pageElements.length) {
-          const count = await paginate(currentPage, anchor);
+          const count = await paginate(anchor);
           if (count) {
-            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}` + paginateNote);
+            setStatus(`กลับสู่มุมมองแบ่งหน้า · หน้า ${currentPage + 1} / ${count}`);
           }
-        } else {
-          showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : currentPage, false);
-          setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
+          return;
         }
+        showPage(anchor ? pageOfBlock(resolveAnchor(anchor), anchor.offset) : currentPage, false);
+        setStatus(`หน้า ${currentPage + 1} / ${pageElements.length}`);
       }
-
-      if (request !== fileRequest || !sourceHtml) return;
-      if (readingView) window.scrollTo({ top: 0, behavior: "instant" });
-      else if (anchor && pageElements[currentPage]) {
-        const block = resolveAnchor(anchor);
-        const target = [...pageElements[currentPage].querySelector(".flow").children].find(el => el._i === block);
-        target?.scrollIntoView({ block: "start", behavior: "instant" });
-      }
+      revealAnchor(anchor);
     }
 
     function updateLanguage() {
@@ -4670,7 +5451,7 @@ self.onmessage = async (event) => {
       if (index < 0) return;
       goToPage(index, false);
       requestAnimationFrame(() =>
-        target.scrollIntoView({ behavior: "smooth", block: "center" }));
+        target.scrollIntoView({ block: "center" }));
     }
 
     async function renderDocument(name, html, note, request = fileRequest) {
@@ -4690,9 +5471,8 @@ self.onmessage = async (event) => {
       updateNav();
       sourceHtml = clean;
       currentFileName = name;
-      paginateResume = null;
       docBlocksDirty = true;
-      pageFirstBlock = [];
+      lateAssets = false;
       currentPage = 0;
       translationWatchActive = true;
       pendingRestore = savedAnchorFor(lastFile); // หน้าที่อ่านค้างไว้ของไฟล์นี้
@@ -4731,20 +5511,19 @@ self.onmessage = async (event) => {
         await buildReadingArticle();
         if (!readingView || request !== fileRequest) return;
         $("readerArticle").hidden = false;
+        revealAnchor(pendingRestore);
         setStatus("เปิดเอกสารในมุมมองอ่านต่อเนื่อง · กด F9 เพื่อเปิด Reading mode ของ Edge");
       } else {
-        const restoring = !!pendingRestore;
-        const count = await paginate(0, pendingRestore);
+        const restoring = pendingRestore && (pendingRestore.block || pendingRestore.offset);
+        const count = await paginate();
         if (!count || request !== fileRequest) return; // ถูก paginate รอบใหม่แทรก / เอกสารถูกปิดระหว่างรอ
         setStatus(
-          (restoring && currentPage > 0
+          (restoring
             ? `เปิดต่อจากที่อ่านค้างไว้ · หน้า ${currentPage + 1} / ${count} (กด Home เพื่อไปหน้าแรก)`
             : `แบ่งเนื้อหาเป็น ${count} หน้า · หน้าละประมาณ ${$("pageLength").value} บรรทัด`) +
           (note ? ` · ${note}` : "")
         );
       }
-
-      window.scrollTo({ top: 0 });
     }
 
     async function openFile(file) {
@@ -4819,7 +5598,6 @@ self.onmessage = async (event) => {
       stopReading();
       clearTimeout(renderTimer);
       paginateToken++;   // ยกเลิก paginate() ที่ค้างอยู่ ไม่ให้วาดเอกสารเก่ากลับมา
-      paginateResume = null;
       docBlocksToken++;
 
       sourceHtml = "";
@@ -4831,7 +5609,6 @@ self.onmessage = async (event) => {
       retryFile = null;
       docBlocks = [];
       docBlocksDirty = true;
-      pageFirstBlock = [];
       pageElements = [];
       readingView = false;
       paginationDirty = false;
@@ -5038,98 +5815,102 @@ self.onmessage = async (event) => {
     }
 
     // ตัดข้อความยาวเป็นท่อนสั้น ๆ กันเสียงค้าง/ถูกตัดกลางคัน
-    function splitSpeech(text, language, maxLength = 160) {
+    // เสียงเว้นช่วงระหว่างท่อน จึงตัดที่จบประโยคหรือจบวรรคก่อน ไม่ใช่กลางวลี
+    function splitSpeech(text) {
       text = text.replace(/\s+/g, " ").trim();
-      if (!text) return [];
-
-      let pieces;
-      if (typeof Intl.Segmenter === "function") {
-        let segmenter;
-        try {
-          segmenter = new Intl.Segmenter(language.replace(/_/g, "-"), { granularity: "word" });
-        } catch {
-          segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-        }
-        pieces = Array.from(segmenter.segment(text), s => s.segment);
-      } else {
-        pieces = text.split(/(\s+)/);
-      }
+      // อักษรจีน ญี่ปุ่น เกาหลี หนึ่งตัวใช้เวลาอ่านนานกว่ามาก
+      const dense = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
+      const maxLength = dense?.length > text.length / 3 ? 60 : 160;
 
       const chunks = [];
-      let current = "";
-
-      const flush = () => {
-        if (current.trim()) chunks.push(current.trim());
-        current = "";
-      };
-
-      for (const piece of pieces) {
-        if (piece.length > maxLength) {
-          flush();
-          const characters = Array.from(piece);
-          for (let i = 0; i < characters.length; i += maxLength) {
-            chunks.push(characters.slice(i, i + maxLength).join(""));
-          }
-          continue;
-        }
-
-        if ((current + piece).length > maxLength) flush();
-        current += piece;
-
-        if (/[.!?。！？]$/.test(piece) && current.length > maxLength / 2) {
-          flush();
-        }
+      while (text.length > maxLength) {
+        // ไม่มีจุดพักเลย: แบ่งให้ยาวเท่า ๆ กัน ไม่ให้เหลือคำเดียวเป็นท่อนสุดท้าย
+        const even = Math.ceil(text.length / Math.ceil(text.length / maxLength));
+        const end = phraseBreak(text, 0, maxLength, 0.75, 0.65) ||
+          wordBreak(text, 0, Math.min(maxLength, even + 10));
+        chunks.push(text.slice(0, end).trim());
+        text = text.slice(end).trim();
       }
-
-      flush();
+      if (text) chunks.push(text);
       return chunks;
     }
 
-    function setHighlight(element) {
-      if (highlighted === element) return;
+    // ช่วงใน DOM ของท่อนนั้น (from/to นับเฉพาะตัวอักษรที่ไม่ใช่ช่องว่าง)
+    function speechRange({ element, from, to }) {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let at = 0;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        for (let i = 0; i < node.length; i++) {
+          if (/\s/.test(node.data[i])) continue;
+          if (at === from) range.setStart(node, i);
+          if (++at < to) continue;
+          range.setEnd(node, i + 1);
+          return range;
+        }
+      }
+      return null;
+    }
 
-      if (highlighted) highlighted.classList.remove("speaking");
-      highlighted = element;
+    // เน้นท่อนที่กำลังอ่าน และเลื่อนจอตามถ้าผู้ใช้ไม่ได้กำลังเลื่อนดูที่อื่น
+    function setHighlight(item) {
+      const element = item?.element || null;
+      if (highlighted !== element) {
+        highlighted?.classList.remove("speaking");
+        element?.classList.add("speaking");
+        highlighted = element;
+      }
 
-      if (!element) return;
-      element.classList.add("speaking");
-
-      const rect = element.getBoundingClientRect();
-      if (rect.top < 100 || rect.bottom > window.innerHeight - 160) {
-        element.scrollIntoView({ behavior: "smooth", block: "center" });
+      const range = item && speechRange(item);
+      if (window.CSS?.highlights && window.Highlight) {
+        if (range) CSS.highlights.set("reader-speech", new Highlight(range));
+        else CSS.highlights.delete("reader-speech");
+      }
+      if (range && !held && Date.now() - userScrolledAt > 6000 && scrollToText(range, 0.2)) {
+        followingUntil = Date.now() + 1000;
       }
     }
 
+    const isTranslated = el => el.textContent !== el._source;
+    const hasTranslation = flow => [...flow.children].some(isTranslated);
+    const isWordy = el => (el.textContent.match(/\p{L}/gu) || []).length >= 30;
+
     // รอให้ Edge แปลหน้านี้เสร็จ (ถ้าเปิดการแปลอยู่) แล้วค่อยอ่านฉบับแปล
     async function waitForTranslation(pageIndex, session) {
+      const flow = pageElements[pageIndex]?.querySelector(".flow");
+      if (!flow || !translatedMode() || !isWordy(flow)) return;
+
+      // เคยรอจนหมดเวลา: กลับมารออีกเมื่อมีบางหน้าถูกแปลแล้ว
+      translationWatchActive ||= [...pagesHost.querySelectorAll(".flow")].some(hasTranslation);
       if (!translationWatchActive) return;
 
-      const page = pageElements[pageIndex];
-      if (!page || !translatedMode()) return;
-
-      const flow = page.querySelector(".flow");
-      const letters = (flow.textContent.match(/\p{L}/gu) || []).length;
-      if (letters < 30) return;
-
-      const changed = () => flow.textContent !== page._orig;
-
-      if (!changed()) {
-        setStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
-        const deadline = Date.now() + TRANSLATE_WAIT_MS;
-
-        while (!changed() && Date.now() < deadline) {
-          await sleep(250);
-          if (session !== speechSession) return;
-        }
-
-        if (!changed()) {
+      const deadline = Date.now() + TRANSLATE_WAIT_MS;
+      if (!hasTranslation(flow)) setSpeechStatus(`กำลังรอ Edge แปลหน้า ${pageIndex + 1}…`);
+      while (!hasTranslation(flow)) {
+        if (Date.now() > deadline) {
           // ไม่มีการแปลเกิดขึ้น — เลิกรอหน้าถัดไปเพื่อไม่เสียเวลา
           translationWatchActive = false;
           return;
         }
+        await sleep(250);
+        if (session !== speechSession) return;
       }
 
-      await sleep(500); // ให้ Edge แปลส่วนที่เหลือของหน้าให้จบ
+      // Edge แปลทีละส่วน: รอจนข้อความในหน้าหยุดเปลี่ยน
+      for (let before = ""; before !== flow.textContent && Date.now() < deadline;) {
+        before = flow.textContent;
+        await sleep(500);
+        if (session !== speechSession) return;
+      }
+    }
+
+    // ย่อหน้าที่ยังไม่ถูกแปลทั้งที่ส่วนอื่นของหน้าแปลแล้ว
+    // (ตัวแปลมักแปลส่วนที่เห็นบนจอก่อน ย่อหน้าที่เพิ่งเลื่อนมาถึงจึงได้ฉบับแปลช้ากว่า)
+    function awaitsTranslation({ element }) {
+      return translationWatchActive && blockMisses < 2 && translatedMode() &&
+        speechItems[speechIndex - 1]?.element !== element &&
+        !isTranslated(element) && isWordy(element);
     }
 
     /* ----- ควบคุมการอ่าน ----- */
@@ -5139,7 +5920,13 @@ self.onmessage = async (event) => {
       if (!speechSupported) return;
       if (speechSynthesis.paused) speechSynthesis.resume();
       speechSynthesis.cancel();
+      held = false;
+      speechRetries = 0;
       $("pauseBtn").textContent = "⏸ พัก";
+    }
+
+    function isPaused() {
+      return held || delayPaused || (speechSupported && speechSynthesis.paused);
     }
 
     function stopReading() {
@@ -5170,6 +5957,27 @@ self.onmessage = async (event) => {
       $("nextBtn").disabled = true;
     }
 
+    // ตำแหน่งของท่อนในข้อความต้นฉบับ เทียบตามสัดส่วนเพราะฉบับแปลยาวไม่เท่ากัน
+    function sourceOffset({ element, from }) {
+      const letters = element.textContent.replace(/\s+/g, "").length || 1;
+      return (element._offset || 0) + Math.round(element._source.length * from / letters);
+    }
+
+    // จุดที่กำลังอ่านออกเสียง (ใช้อ่านต่อหลังแบ่งหน้าใหม่) คืน null ถ้าไม่ได้อ่านอยู่
+    function speechAnchor() {
+      if ($("stopBtn").disabled) return null;
+      const item = highlighted && speechItems[currentlySpeakingIndex];
+      if (item) return { ...anchorOf(item.element), offset: sourceOffset(item) };
+      const page = pageElements[navReadTimer ? currentPage : pendingPage >= 0 ? pendingPage : speechPage];
+      return { block: page?._i ?? 0, offset: page?._offset || 0, snippet: "" };
+    }
+
+    // ข้อความระหว่างที่ยังไม่มีเสียง แสดงที่แถบเสียงด้วยเพราะเห็นเสมอ
+    function setSpeechStatus(text) {
+      setStatus(text);
+      $("speechPos").textContent = text;
+    }
+
     function updateSpeechPos() {
       $("speechPos").textContent = speechItems.length
         ? `หน้า ${speechPage + 1}/${pageElements.length} · บรรทัด ` +
@@ -5177,51 +5985,60 @@ self.onmessage = async (event) => {
         : "";
     }
 
-    // ดึงข้อความของหน้านั้น "ตอนที่จะอ่านจริง" เพื่อให้ได้ข้อความที่ Edge แปลแล้ว
-    function collectPageItems(pageIndex, language) {
+    // ดึงข้อความ "ตอนที่จะอ่านจริง" เพื่อให้ได้ข้อความที่ Edge แปลแล้ว
+    function collectItems(blocks) {
       const items = [];
-      const page = pageElements[pageIndex];
-      const flow = page ? page.querySelector(".flow") : null;
-      if (!flow) return items;
+      for (const element of blocks) {
+        if (element.classList.contains("source-marker")) continue;
 
-      for (const block of flow.children) {
-        if (block.classList.contains("source-marker")) continue;
-
+        const source = element.textContent;
+        let to = 0;
         // innerText รักษารอยต่อระหว่างช่องตาราง รายการ และบรรทัดที่คั่นด้วย <br>
-        for (const line of block.innerText.split(/\n+/)) {
-          for (const text of splitSpeech(line, language)) {
-            items.push({ text, pageIndex, element: block });
+        for (const line of element.innerText.split(/\n+/)) {
+          for (const text of splitSpeech(line)) {
+            const from = to;
+            to += text.replace(/\s+/g, "").length;
+            items.push({ text, element, source, from, to });
           }
         }
       }
-
       return items;
     }
 
-    async function startPage(session, pageIndex, from = "first") {
+    function readingStatus() {
+      const voice = resolveVoice();
+      return `กำลังอ่านออกเสียงหน้า ${speechPage + 1} ` +
+        `ด้วย ${voice ? voice.name : "เสียงเริ่มต้นของระบบ"}`;
+    }
+
+    // from = ตำแหน่ง (anchor) ที่จะเริ่ม, "last" = ท่อนสุดท้ายของหน้า, ไม่ระบุ = ต้นหน้า
+    async function startPage(session, pageIndex, from = null) {
       if (session !== speechSession) return;
       if (readingView || !pageElements.length) return;
 
       speechLoading = true;
       pendingPage = -1;
       speechPage = pageIndex;
-      if (currentPage !== pageIndex) showPage(pageIndex, false);
+      if (currentPage !== pageIndex) {
+        // หน้าใหม่: เลื่อนจอไปหาท่อนแรกเสมอ
+        showPage(pageIndex, !from);
+        userScrolledAt = 0;
+        followingUntil = Date.now() + 1000;
+      }
 
       await waitForTranslation(pageIndex, session);
       if (session !== speechSession) return;
 
       refreshAutoVoiceLabel(); // การแปลของ Edge อาจเปลี่ยนเสียงอัตโนมัติ
-      const voice = resolveVoice();
-      const lang = (voice && voice.lang) || spokenLanguage() || "th-TH";
-      speechItems = collectPageItems(pageIndex, lang);
-      if (typeof from === "number") {
-        // เริ่มจากบล็อกที่ระบุ (ใช้ตอนอ่านต่อหลังแบ่งหน้าใหม่)
-        const at = speechItems.findIndex(item => item.element._i >= from);
-        speechIndex = at >= 0 ? at : 0;
-      } else {
-        speechIndex = from === "last"
-          ? Math.max(0, speechItems.length - 1)
-          : 0;
+      speechItems = collectItems(pageElements[pageIndex].querySelector(".flow").children);
+      speechIndex = 0;
+      if (from === "last") {
+        speechIndex = Math.max(0, speechItems.length - 1);
+      } else if (from) {
+        const at = speechItems.findLastIndex(item =>
+          item.element._i === from.block && sourceOffset(item) <= (from.offset || 0) + 20);
+        speechIndex = Math.max(0, at >= 0 ? at
+          : speechItems.findIndex(item => item.element._i >= from.block));
       }
       currentlySpeakingIndex = -1;
       speechLoading = false;
@@ -5231,11 +6048,7 @@ self.onmessage = async (event) => {
         return;
       }
 
-      setStatus(
-        `กำลังอ่านออกเสียงหน้า ${pageIndex + 1} ` +
-        `ด้วย ${voice ? voice.name : "เสียงเริ่มต้นของระบบ"}`
-      );
-      updateSpeechPos();
+      if (!held) setStatus(readingStatus());
       speakNext(session);
     }
 
@@ -5266,7 +6079,7 @@ self.onmessage = async (event) => {
 
       speechLoading = true;
       showPage(next);
-      setStatus(
+      setSpeechStatus(
         `เลื่อนไปหน้า ${next + 1} แล้ว · จะเริ่มอ่านต่อใน ${delay / 1000} วินาที ` +
         `(กด «⏭ ข้าม» เพื่ออ่านทันที)`
       );
@@ -5292,22 +6105,53 @@ self.onmessage = async (event) => {
       $("pauseBtn").textContent = "⏸ พัก";
     }
 
-    function speakNext(session) {
+    // เตรียมท่อนที่จะอ่าน ถ้าย่อหน้านี้เพิ่งถูกแปลหลังเก็บข้อความไว้ ให้เก็บใหม่ตั้งแต่ต้นย่อหน้า
+    function focusItem() {
+      const { element, source } = speechItems[speechIndex];
+      if (element.textContent !== source) {
+        const blocks = [...element.parentElement.children];
+        const first = speechItems.findIndex(item => item.element === element);
+        speechItems.splice(first, Infinity, ...collectItems(blocks.slice(blocks.indexOf(element))));
+        speechIndex = first;
+      }
+      currentlySpeakingIndex = speechIndex;
+      setHighlight(speechItems[speechIndex]);
+      updateSpeechPos();
+    }
+
+    async function speakNext(session) {
       if (session !== speechSession) return;
+      clearTimeout(speechStepTimer);
 
       if (speechIndex >= speechItems.length) {
         advancePage(session);
         return;
       }
 
-      const item = speechItems[speechIndex++];
-      currentlySpeakingIndex = speechIndex - 1;
-
+      const id = ++utteranceId;
+      const stale = () => session !== speechSession || id !== utteranceId;
       if (currentPage !== speechPage) showPage(speechPage, false);
+      focusItem();
+
+      if (speechItems[speechIndex] && awaitsTranslation(speechItems[speechIndex])) {
+        const { element } = speechItems[speechIndex];
+        for (let i = 0; i < 10 && !isTranslated(element); i++) {
+          await sleep(200);
+          if (stale()) return;
+        }
+        blockMisses = isTranslated(element) ? 0 : blockMisses + 1;
+        focusItem();
+      }
+
+      if (held) return;   // กดพักไว้ก่อนเสียงจะเริ่ม: togglePause() จะเรียกอีกครั้ง
+      const item = speechItems[speechIndex++];
+      if (!item) {
+        advancePage(session);
+        return;
+      }
 
       const voice = resolveVoice();
       const utterance = new SpeechSynthesisUtterance(item.text);
-      const id = ++utteranceId;
 
       // ใช้ภาษาของเสียงที่เลือก (Premwadee = th-TH) เพื่อให้เครื่องยนต์เสียงถูกต้อง
       utterance.lang = (voice && voice.lang) || spokenLanguage() || "th-TH";
@@ -5315,17 +6159,26 @@ self.onmessage = async (event) => {
       utterance.rate = Number($("rateInput").value) || 0.9;
       utterance.pitch = 1;
 
-      setHighlight(item.element);
-      updateSpeechPos();
-
       utterance.onend = () => {
-        if (session !== speechSession || id !== utteranceId) return;
-        utteranceId++;
+        if (stale()) return;
         currentUtterance = null;
+        speechRetries = 0;
         speakNext(session);
       };
       utterance.onerror = event => {
-        if (session !== speechSession || id !== utteranceId) return;
+        if (stale()) return;
+        if (["network", "synthesis-failed"].includes(event.error) && speechRetries < 2) {
+          // เน็ตสะดุดชั่วครู่: ลองท่อนเดิมอีกครั้งก่อนเลิก
+          utteranceId++;
+          speechRetries++;
+          speechIndex = currentlySpeakingIndex;
+          setSpeechStatus("เสียงออนไลน์สะดุด กำลังลองใหม่…");
+          speechStepTimer = setTimeout(() => {
+            if (!held) setStatus(readingStatus());
+            speakNext(session);
+          }, 1500);
+          return;
+        }
         stopReading();
         if (["canceled", "interrupted"].includes(event.error)) {
           setStatus("ระบบหยุดการอ่านออกเสียงแล้ว");
@@ -5338,7 +6191,7 @@ self.onmessage = async (event) => {
       try {
         speechSynthesis.speak(utterance);
       } catch {
-        if (session !== speechSession || id !== utteranceId) return;
+        if (stale()) return;
         stopReading();
         setStatus("เริ่มอ่านออกเสียงไม่ได้ กรุณาลองเลือกเสียงอื่น", "error");
       }
@@ -5369,6 +6222,7 @@ self.onmessage = async (event) => {
     function queueSpeechStep(index) {
       const session = speechSession;
       clearTimeout(speechStepTimer);
+      userScrolledAt = 0;
       currentlySpeakingIndex = speechIndex = index;
       updateSpeechPos();
       speechStepTimer = setTimeout(() => speakNext(session), 30);
@@ -5470,23 +6324,30 @@ self.onmessage = async (event) => {
       queueSpeechStep(0);
     }
 
-    function playFrom(pageIndex, fromBlock) {
+    // from = ตำแหน่ง (anchor) ที่จะเริ่มในหน้านั้น, hold = เตรียมไว้แต่ยังไม่เริ่มเสียง
+    function playFrom(pageIndex, from = null, hold = false) {
       if (!speechSupported || readingView || !pageElements.length) return;
 
       stopReading();
       const session = speechSession;
+      blockMisses = 0;
+      if (hold) setHeld(true);
 
       $("audioPanel").classList.add("playing");
       ["pauseBtn", "stopBtn", "prevBtn", "nextBtn"].forEach(id => {
         $(id).disabled = false;
       });
 
-      startPage(session, pageIndex,
-        typeof fromBlock === "number" ? fromBlock : "first");
+      startPage(session, pageIndex, from);
+    }
+
+    function setHeld(value) {
+      held = value;
+      $("pauseBtn").textContent = held ? "▶ เล่นต่อ" : "⏸ พัก";
     }
 
     function togglePause() {
-      if (!speechSupported) return;
+      if (!speechSupported || $("stopBtn").disabled) return;
 
       // กำลังนับถอยหลังก่อนอ่านหน้าใหม่: พัก/เล่นต่อที่ตัวนับเวลา
       if (delayPending) {
@@ -5494,14 +6355,14 @@ self.onmessage = async (event) => {
           delayPaused = false;
           scheduleDelay(speechSession, pendingPage, delayRemaining);
           $("pauseBtn").textContent = "⏸ พัก";
-          setStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
+          setSpeechStatus(`เล่นต่อ · จะเริ่มอ่านหน้า ${pendingPage + 1} ใน ` +
             `${Math.ceil(delayRemaining / 1000)} วินาที`);
         } else {
           clearTimeout(pageDelayTimer);
           delayRemaining = Math.max(0, delayDeadline - Date.now());
           delayPaused = true;
           $("pauseBtn").textContent = "▶ เล่นต่อ";
-          setStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
+          setSpeechStatus(`พักไว้ก่อนอ่านหน้า ${pendingPage + 1} · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ`);
         }
         return;
       }
@@ -5509,13 +6370,31 @@ self.onmessage = async (event) => {
       if (speechSynthesis.paused) {
         speechSynthesis.resume();
         $("pauseBtn").textContent = "⏸ พัก";
+        userScrolledAt = 0;
+        setHighlight(speechItems[currentlySpeakingIndex]);   // เลื่อนกลับมาหาท่อนที่ค้างไว้
       } else if (speechSynthesis.speaking || speechSynthesis.pending) {
-        speechSynthesis.pause();
-        $("pauseBtn").textContent = "▶ เล่นต่อ";
+        if (/Android/i.test(navigator.userAgent)) {
+          // pause() บน Android ทำงานเหมือน cancel(): หยุดเอง แล้วเล่นท่อนเดิมใหม่เมื่อกดเล่นต่อ
+          utteranceId++;
+          cancelSpeech();
+          speechIndex = currentlySpeakingIndex;
+          setHeld(true);
+        } else {
+          speechSynthesis.pause();
+          $("pauseBtn").textContent = "▶ เล่นต่อ";
+        }
+      } else {
+        // ยังไม่มีเสียงพูด (รอแปล กำลังเตรียมหน้า หรือเพิ่งเปลี่ยนหน้า)
+        setHeld(!held);
+        setSpeechStatus(held ? "พักไว้แล้ว · กด «▶ เล่นต่อ» หรือ Space เพื่ออ่านต่อ" : readingStatus());
+        userScrolledAt = 0;
+        if (!held && !speechLoading && !navReadTimer) speakNext(speechSession);
       }
     }
 
     /* ================= อีเวนต์ทั่วไป ================= */
+
+    let tabbing = false;   // ใช้ Tab ไล่ปุ่มอยู่ (ไม่ได้ใช้เมาส์หรือนิ้ว)
 
     function onKeydown(event) {
       if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
@@ -5530,6 +6409,7 @@ self.onmessage = async (event) => {
         closeFind(true);
         return;
       }
+      if (event.key === "Tab") tabbing = true;
       const target = event.target;
       if (target instanceof HTMLElement &&
           (target.matches("input, select, textarea, [contenteditable]") ||
@@ -5584,15 +6464,22 @@ self.onmessage = async (event) => {
         return;
       }
 
-      if (event.key === " " && !event.repeat && speechSupported &&
-          (speechSynthesis.speaking || speechSynthesis.paused || delayPending)) {
+      // กำลังอ่านออกเสียง: Space คือพัก/เล่นต่อเสมอ ไม่เลื่อนหน้าจอ
+      // ยกเว้นผู้ที่ใช้ Tab เลือกปุ่มไว้ ให้ Space กดปุ่มนั้นตามปกติ
+      if (event.key === " " && !$("stopBtn").disabled &&
+          !(tabbing && target.closest?.("button, summary"))) {
         event.preventDefault();
-        togglePause();
+        if (!event.repeat) togglePause();
       }
     }
 
+    let windowWidth = window.innerWidth;
+
     function onResize() {
       if (!sourceHtml) return;
+      // แถบที่อยู่ของมือถือยุบ/ขยายเปลี่ยนแค่ความสูง ไม่ต้องทำอะไร
+      if (window.innerWidth !== windowWidth) restorePlace();
+      windowWidth = window.innerWidth;
       if (readingView) {
         paginationDirty = true;
         return;
@@ -5605,7 +6492,7 @@ self.onmessage = async (event) => {
         const width = pagesHost.clientWidth;
         if (!paginationDirty && width === lastLayoutWidth) return;
 
-        const count = await paginate(currentPage, currentAnchor());
+        const count = await paginate();
         if (count) {
           setStatus(`ปรับการแบ่งหน้าตามขนาดหน้าจอ · หน้า ${currentPage + 1} / ${count}` + paginateNote);
         }
@@ -5897,7 +6784,11 @@ self.onmessage = async (event) => {
         updateVoiceHint();
       });
 
-      $("playBtn").addEventListener("click", () => playFrom(currentPage));
+      $("playBtn").addEventListener("click", () => {
+        // เลื่อนลงมากลางหน้าแล้ว: เริ่มจากย่อหน้าแรกที่เห็น ไม่ย้อนไปอ่านต้นหน้า
+        const el = firstVisible();
+        playFrom(currentPage, el && anchorOf(el));
+      });
       $("pauseBtn").addEventListener("click", togglePause);
       $("stopBtn").addEventListener("click", () => {
         stopReading();
@@ -5933,9 +6824,13 @@ self.onmessage = async (event) => {
 
       // คีย์บอร์ด / resize / ปิดหน้า
       document.addEventListener("keydown", onKeydown);
+      document.addEventListener("pointerdown", () => { tabbing = false; });
       window.addEventListener("resize", onResize);
       window.addEventListener("scroll", () => {
-        if (readingView && sourceHtml) savePositionSoon();
+        if (!sourceHtml) return;
+        if (Date.now() > followingUntil) userScrolledAt = Date.now();
+        notePlace();
+        savePositionSoon();
       }, { passive: true });
       window.addEventListener("pagehide", () => {
         savePosition();
